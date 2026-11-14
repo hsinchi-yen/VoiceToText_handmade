@@ -4,7 +4,7 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 
-/** Applies backspace / enter to the focused editor. Never reads, touches or logs text content. */
+/** Applies backspace / space / enter to the focused editor. Never reads, touches or logs text content. */
 class EditorKeys(
     private val connection: () -> InputConnection?,
     private val editorInfo: () -> EditorInfo?,
@@ -32,6 +32,11 @@ class EditorKeys(
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
         if (!sent) ic.deleteSurroundingTextInCodePoints(1, 0)
         return true
+    }
+
+    /** One plain space per tap (no repeat on hold). */
+    fun space() {
+        connection()?.commitText(" ", 1)
     }
 
     fun enter() {

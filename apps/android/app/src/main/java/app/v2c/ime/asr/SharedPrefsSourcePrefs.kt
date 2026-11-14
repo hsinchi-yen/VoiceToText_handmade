@@ -19,9 +19,16 @@ class SharedPrefsSourcePrefs(context: Context) : SourcePrefs {
             prefs.edit().putBoolean(KEY_ASKED, value).apply()
         }
 
+    override var enabledPicks: Set<AsrPick>
+        get() = SourceMenuState.parseEnabled(prefs.getStringSet(KEY_ENABLED, null))
+        set(value) {
+            prefs.edit().putStringSet(KEY_ENABLED, value.map { it.name }.toSet()).apply()
+        }
+
     companion object {
         const val FILE = "v2c_source"
         const val KEY_PICK = "pick"
         const val KEY_ASKED = "local_prompt_asked"
+        const val KEY_ENABLED = "enabled"
     }
 }
