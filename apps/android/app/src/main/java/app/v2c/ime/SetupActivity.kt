@@ -15,6 +15,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,43 +43,82 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.first
+import app.v2c.ime.asr.SharedPrefsSourcePrefs
+import app.v2c.ime.asr.SourceMenuState
+import app.v2c.ime.cloud.CloudConfigFileSection
 import app.v2c.ime.cloud.CloudSettingsSection
+import app.v2c.ime.cloud.rememberCloudSetup
 import app.v2c.ime.ui.LocalV2cStatus
 import app.v2c.ime.ui.V2cTheme
 
-/** The only Activity: first-run guide (microphone permission, enable and select the keyboard). */
+/** A request to scroll to a block; [seq] makes a repeated request (same section) scroll again. */
+private data class SectionRequest(val section: String, val seq: Int)
+
+/**
+ * The only Activity: first-run guide (microphone permission, enable and select the keyboard),
+ * the keyboard's source checkboxes and the cloud services. The keyboard's gear opens it with
+ * [EXTRA_SECTION] = [SECTION_KEYBOARD] to land on the keyboard-sources block.
+ */
 class SetupActivity : ComponentActivity() {
+    private var request by mutableStateOf<SectionRequest?>(null)
+    private var requests = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Only on a fresh start: a recreated Activity (rotation) keeps its scroll position.
+        if (savedInstanceState == null) handle(intent)
         setContent {
             V2cTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-                    SetupScreen()
+                    SetupScreen(request)
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handle(intent)
+    }
+
+    private fun handle(intent: Intent?) {
+        val section = intent?.getStringExtra(EXTRA_SECTION) ?: return
+        request = SectionRequest(section, ++requests)
+    }
+
+    companion object {
+        const val EXTRA_SECTION = "v2c.section"
+        const val SECTION_KEYBOARD = "keyboard"
     }
 }
 
@@ -104,7 +146,7 @@ private fun versionName(context: Context): String = try {
 }
 
 @Composable
-private fun SetupScreen() {
+private fun SetupScreen(request: SectionRequest?) {
     val context = LocalContext.current
     var status by remember { mutableStateOf(readStatus(context)) }
 
@@ -136,6 +178,21 @@ private fun SetupScreen() {
         else -> -1
     }
 
+    val cloud = rememberCloudSetup()
+    var cloudVersion by remember { mutableIntStateOf(0) }
+    val cloudConfigured = remember(cloudVersion) { cloud.asrConfigured() }
+    var stepsOpen by rememberSaveable { mutableStateOf(false) }
+    var moreOpen by rememberSaveable { mutableStateOf(false) }
+
+    // The keyboard's gear: scroll to the keyboard-sources block once it has been laid out.
+    val scroll = rememberScrollState()
+    var sourcesY by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(request) {
+        if (request?.section != SetupActivity.SECTION_KEYBOARD) return@LaunchedEffect
+        val y = snapshotFlow { sourcesY }.first { it >= 0 }
+        scroll.animateScrollTo(y)
+    }
+
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
@@ -143,60 +200,78 @@ private fun SetupScreen() {
                 .fillMaxWidth()
                 // Insets outside the scroll: content never slides under the status bar or keyboard.
                 .safeDrawingPadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Header(status)
-            ProgressCard(status)
+            if (status.allDone && !stepsOpen) {
+                // Everything is set up: one line instead of the progress card and the steps.
+                ReadyLine(onExpand = { stepsOpen = true })
+            } else {
+                ProgressCard(status, onCollapse = if (status.allDone) ({ stepsOpen = false }) else null)
 
-            SectionLabel(stringResource(R.string.setup_section_steps))
-            SectionCard {
-                StepRow(
-                    index = 0,
-                    icon = R.drawable.ic_mic,
-                    title = stringResource(R.string.setup_step_permission),
-                    description = stringResource(R.string.setup_step_permission_desc),
-                    done = status.micGranted,
-                    primary = next == 0,
-                    buttonLabel = stringResource(R.string.setup_button_grant),
-                ) { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                StepRow(
-                    index = 1,
-                    icon = R.drawable.ic_keyboard,
-                    title = stringResource(R.string.setup_step_enable),
-                    description = stringResource(R.string.setup_step_enable_desc),
-                    done = status.enabled,
-                    primary = next == 1,
-                    buttonLabel = stringResource(R.string.setup_button_enable),
-                ) { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                StepRow(
-                    index = 2,
-                    icon = R.drawable.ic_swap,
-                    title = stringResource(R.string.setup_step_switch),
-                    description = stringResource(R.string.setup_step_switch_desc),
-                    done = status.selected,
-                    primary = next == 2,
-                    buttonLabel = stringResource(R.string.setup_button_switch),
-                ) { context.getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
+                SectionLabel(stringResource(R.string.setup_section_steps))
+                SectionCard {
+                    StepRow(
+                        index = 0,
+                        icon = R.drawable.ic_mic,
+                        title = stringResource(R.string.setup_step_permission),
+                        description = stringResource(R.string.setup_step_permission_desc),
+                        done = status.micGranted,
+                        primary = next == 0,
+                        buttonLabel = stringResource(R.string.setup_button_grant),
+                    ) { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    StepRow(
+                        index = 1,
+                        icon = R.drawable.ic_keyboard,
+                        title = stringResource(R.string.setup_step_enable),
+                        description = stringResource(R.string.setup_step_enable_desc),
+                        done = status.enabled,
+                        primary = next == 1,
+                        buttonLabel = stringResource(R.string.setup_button_enable),
+                    ) { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    StepRow(
+                        index = 2,
+                        icon = R.drawable.ic_swap,
+                        title = stringResource(R.string.setup_step_switch),
+                        description = stringResource(R.string.setup_step_switch_desc),
+                        done = status.selected,
+                        primary = next == 2,
+                        buttonLabel = stringResource(R.string.setup_button_switch),
+                    ) { context.getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
+                }
+            }
+
+            Column(
+                modifier = Modifier.onGloballyPositioned { sourcesY = it.positionInParent().y.toInt() },
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                SectionLabel(stringResource(R.string.setup_section_sources))
+                KeyboardSourcesCard(cloudConfigured)
             }
 
             SectionLabel(stringResource(R.string.cloud_section))
-            CloudSettingsSection()
+            CloudSettingsSection(cloud, cloudVersion) { cloudVersion++ }
 
             SectionLabel(stringResource(R.string.setup_section_try))
             TryCard(status.allDone)
 
-            SectionLabel(stringResource(R.string.setup_section_howto))
-            SectionCard {
-                Tip(R.drawable.ic_touch, stringResource(R.string.setup_tip_tap))
-                Tip(R.drawable.ic_translate, stringResource(R.string.setup_tip_translate))
-                Tip(R.drawable.ic_swap, stringResource(R.string.setup_tip_source))
-                Tip(R.drawable.ic_wifi, stringResource(R.string.setup_tip_network))
-                Tip(R.drawable.ic_download, stringResource(R.string.setup_tip_local))
-                Tip(R.drawable.ic_wifi, stringResource(R.string.setup_tip_cloud))
+            MoreHeader(open = moreOpen) { moreOpen = !moreOpen }
+            if (moreOpen) {
+                SectionLabel(stringResource(R.string.setup_section_howto))
+                SectionCard {
+                    Tip(R.drawable.ic_touch, stringResource(R.string.setup_tip_tap))
+                    Tip(R.drawable.ic_translate, stringResource(R.string.setup_tip_translate))
+                    Tip(R.drawable.ic_swap, stringResource(R.string.setup_tip_source))
+                    Tip(R.drawable.ic_wifi, stringResource(R.string.setup_tip_network))
+                    Tip(R.drawable.ic_download, stringResource(R.string.setup_tip_local))
+                    Tip(R.drawable.ic_wifi, stringResource(R.string.setup_tip_cloud))
+                }
+                SectionLabel(stringResource(R.string.setup_section_config))
+                SectionCard { CloudConfigFileSection(cloud) { cloudVersion++ } }
             }
 
             Text(
@@ -207,6 +282,100 @@ private fun SetupScreen() {
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
+    }
+}
+
+/** Shown instead of the progress card and the steps once all three steps are done. */
+@Composable
+private fun ReadyLine(onExpand: () -> Unit) {
+    val s = LocalV2cStatus.current
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = s.successContainer,
+        contentColor = s.success,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.setup_ready_line),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onExpand) { Text(stringResource(R.string.setup_show_steps) + " ▾") }
+        }
+    }
+}
+
+/** Checkboxes: which sources the keyboard's source menu lists (at least one stays). */
+@Composable
+private fun KeyboardSourcesCard(cloudConfigured: Boolean) {
+    val context = LocalContext.current
+    val prefs = remember { SharedPrefsSourcePrefs(context) }
+    var enabled by remember { mutableStateOf(prefs.enabledPicks) }
+    SectionCard {
+        Text(
+            stringResource(R.string.setup_sources_intro),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+        )
+        SourceMenuState.itemsFor(cloudConfigured).forEach { pick ->
+            // Show what the menu really lists (an all-hidden set falls back to auto).
+            val checked = pick in SourceMenuState.visibleItems(cloudConfigured, enabled)
+            // The last listed source cannot be unchecked: its box is shown disabled.
+            val canToggle = !checked ||
+                SourceMenuState.toggleEnabled(enabled, pick, on = false, cloudConfigured = cloudConfigured) != enabled
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(
+                        value = checked,
+                        enabled = canToggle,
+                        role = Role.Checkbox,
+                        onValueChange = { on ->
+                            enabled = SourceMenuState.setEnabled(prefs, pick, on, cloudConfigured)
+                        },
+                    )
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = checked, onCheckedChange = null, enabled = canToggle, modifier = Modifier.padding(12.dp))
+                Text(SourceMenuState.menuLabel(pick), style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+    }
+}
+
+/** "更多" header: the how-to tips and the config-file import / export live behind it. */
+@Composable
+private fun MoreHeader(open: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onToggle)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                stringResource(R.string.setup_section_more),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                stringResource(R.string.setup_more_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            stringResource(if (open) R.string.setup_collapse else R.string.setup_expand) + if (open) " ▴" else " ▾",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
     }
 }
 
@@ -256,7 +425,7 @@ private fun StatusPill(text: String, container: Color, content: Color) {
 }
 
 @Composable
-private fun ProgressCard(status: SetupStatus) {
+private fun ProgressCard(status: SetupStatus, onCollapse: (() -> Unit)?) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.primaryContainer,
@@ -284,6 +453,11 @@ private fun ProgressCard(status: SetupStatus) {
             )
             if (status.allDone) {
                 Text(stringResource(R.string.setup_all_done), style = MaterialTheme.typography.bodyMedium)
+            }
+            if (onCollapse != null) {
+                TextButton(onClick = onCollapse, modifier = Modifier.align(Alignment.End)) {
+                    Text(stringResource(R.string.setup_collapse) + " ▴")
+                }
             }
         }
     }

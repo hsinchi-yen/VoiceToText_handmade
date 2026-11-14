@@ -10,11 +10,15 @@ interface SourcePrefs {
 
     /** True once the "download the local model?" question has been answered (asked once). */
     var localPromptAsked: Boolean
+
+    /** Sources the user wants listed in the keyboard's menu (setup page checkboxes). Default: all. */
+    var enabledPicks: Set<AsrPick>
 }
 
 class InMemorySourcePrefs(
     override var pick: AsrPick = AsrPick.AUTO,
     override var localPromptAsked: Boolean = false,
+    override var enabledPicks: Set<AsrPick> = AsrPick.entries.toSet(),
 ) : SourcePrefs
 
 /** What the keyboard should do besides updating the chip after a menu choice. */
@@ -31,7 +35,7 @@ enum class SourceLabel(val text: String) {
 }
 
 /**
- * State of the recognition-source chip and its long-press menu. Immutable; the Compose layer
+ * State of the recognition-source chip and its menu (opened by a tap or a long press). Immutable; the Compose layer
  * keeps one value in `mutableStateOf` and replaces it. Persists the pick through [SourcePrefs].
  */
 data class SourceMenuState(
@@ -70,6 +74,62 @@ data class SourceMenuState(
          */
         fun itemsFor(cloudConfigured: Boolean): List<AsrPick> =
             if (cloudConfigured) items.flatMap { if (it == AsrPick.SYSTEM) listOf(AsrPick.CLOUD, it) else listOf(it) } else items
+
+        /**
+         * Menu entries the keyboard shows: [itemsFor] filtered by the user's checkboxes. Never
+         * empty: if nothing usable is left checked (e.g. only cloud, which is not configured),
+         * "auto" is shown.
+         */
+        fun visibleItems(cloudConfigured: Boolean, enabled: Set<AsrPick>): List<AsrPick> =
+            itemsFor(cloudConfigured).filter { it in enabled }.ifEmpty { listOf(AsrPick.AUTO) }
+
+        /**
+         * Checks or unchecks [pick] in the enabled set. Unchecking the last visible source is
+         * refused (the set is returned unchanged): at least one stays in the menu.
+         */
+        fun toggleEnabled(
+            enabled: Set<AsrPick>,
+            pick: AsrPick,
+            on: Boolean,
+            cloudConfigured: Boolean,
+        ): Set<AsrPick> {
+            // Start from what the menu shows, so an implicit auto fallback becomes a real entry.
+            val base = enabled + visibleItems(cloudConfigured, enabled)
+            if (on) return base + pick
+            val next = base - pick
+            return if (itemsFor(cloudConfigured).none { it in next }) enabled else next
+        }
+
+        /**
+         * The pick to keep once the visible list changed: the current one if still listed,
+         * else "auto" if listed, else the first listed entry.
+         */
+        fun fallbackPick(current: AsrPick, cloudConfigured: Boolean, enabled: Set<AsrPick>): AsrPick {
+            val visible = visibleItems(cloudConfigured, enabled)
+            return when {
+                current in visible -> current
+                AsrPick.AUTO in visible -> AsrPick.AUTO
+                else -> visible.first()
+            }
+        }
+
+        /**
+         * Applies a checkbox change to [prefs]: stores the new enabled set and, when the current
+         * pick is no longer listed, the fallback pick. Returns the stored enabled set.
+         */
+        fun setEnabled(prefs: SourcePrefs, pick: AsrPick, on: Boolean, cloudConfigured: Boolean): Set<AsrPick> {
+            val next = toggleEnabled(prefs.enabledPicks, pick, on, cloudConfigured)
+            if (next != prefs.enabledPicks) prefs.enabledPicks = next
+            val keep = fallbackPick(prefs.pick, cloudConfigured, next)
+            if (keep != prefs.pick) prefs.pick = keep
+            return next
+        }
+
+        /** Stored enabled names; unknown names are ignored, nothing stored (or nothing known) means all. */
+        fun parseEnabled(names: Set<String>?): Set<AsrPick> {
+            val picks = names.orEmpty().mapNotNull { n -> AsrPick.entries.firstOrNull { it.name == n } }.toSet()
+            return picks.ifEmpty { AsrPick.entries.toSet() }
+        }
 
         /** Unknown or missing stored values mean AUTO. */
         fun parsePick(name: String?): AsrPick = AsrPick.entries.firstOrNull { it.name == name } ?: AsrPick.AUTO

@@ -6,9 +6,11 @@
     <!-- Keyboard -->
     <string name="key_translate">中→英</string>
     <string name="key_backspace">退格</string>
+    <string name="key_space">空白</string>
     <string name="key_enter">換行</string>
+    <string name="desc_translate_off">中→英（目前不可用）</string>
+    <string name="desc_source_settings">鍵盤來源設定</string>
     <string name="source_system">系統</string>
-    <string name="status_idle">點一下麥克風開始說話</string>
     <string name="status_recording">錄音中，再點一下或放開送出</string>
     <string name="status_recognizing">辨識中…</string>
     <string name="desc_mic">麥克風</string>
@@ -28,7 +30,7 @@
     <string name="error_cloud_failed">雲端辨識失敗，請再說一次</string>
     <string name="error_translate_failed">翻譯失敗，請再試一次</string>
     <string name="action_download_local">下載本機模型</string>
-    <string name="desc_source_chip">辨識來源，長按切換</string>
+    <string name="desc_source_chip">辨識來源，點一下切換</string>
     <string name="action_retry">重試</string>
     <string name="action_install_google">安裝語音服務</string>
 
@@ -56,10 +58,19 @@
     <string name="setup_try_locked">完成上面三個步驟後就能在這裡試打。</string>
     <string name="setup_section_howto">怎麼用</string>
     <string name="setup_tip_tap">點一下麥克風開始、再點一下送出；也可以按住說話、放開送出。</string>
-    <string name="setup_tip_translate">中→英 鍵：說中文，輸出英文（需要公司網路）。</string>
-    <string name="setup_tip_source">長按左上角的來源小圖示，可切換 自動／TEA／Breeze／系統／本機。</string>
+    <string name="setup_tip_translate">左邊的翻譯鍵（文A）：說中文，輸出英文。右上小燈亮金色表示可用（需要公司網路或雲端翻譯服務）。</string>
+    <string name="setup_tip_source">點左上角的來源標籤（▾）可切換辨識來源；選單要列出哪些來源，在上方「鍵盤來源」勾選，或點鍵盤右上角的齒輪。</string>
     <string name="setup_tip_network">連上公司 Wi-Fi 或 VPN 時自動用區網辨識；沒有網路時用系統辨識或本機模型。</string>
     <string name="setup_tip_local">本機模型約 237 MB，第一次切到「本機」時才會詢問下載。</string>
+    <string name="setup_ready_line">✓ 已可使用</string>
+    <string name="setup_show_steps">設定步驟</string>
+    <string name="setup_collapse">收合</string>
+    <string name="setup_expand">展開</string>
+    <string name="setup_section_sources">鍵盤來源</string>
+    <string name="setup_sources_intro">勾選要列在鍵盤來源選單裡的辨識方式，至少留一個。目前選的來源被取消時會改用「自動」。</string>
+    <string name="setup_section_more">更多</string>
+    <string name="setup_more_desc">怎麼用、匯入／匯出設定檔</string>
+    <string name="setup_section_config">設定檔</string>
     <!-- Cloud services (setup page) -->
     <string name="cloud_section">雲端服務</string>
     <string name="cloud_intro">可選。設定後，連不到公司區網時會改用雲端服務辨識或翻譯；不設定也能照常使用。</string>
@@ -141,6 +152,6 @@
     <string name="cloud_problem_key">請先貼上 API 金鑰</string>
     <string name="cloud_problem_model">請填入模型名稱</string>
     <string name="cloud_problem_base_url">端點網址必須是 https://（本機測試可用 http://localhost）</string>
-    <string name="setup_tip_cloud">設定雲端服務後，長按來源小圖示可選「雲端」；自動模式的順序是區網、雲端、手機本地。</string>
+    <string name="setup_tip_cloud">設定雲端服務後，點來源標籤可選「雲端」；自動模式的順序是區網、雲端、手機本地。</string>
     <string name="setup_footer">v2c 版本 %1$s</string>
 </resources>

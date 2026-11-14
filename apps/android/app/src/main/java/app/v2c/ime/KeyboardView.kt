@@ -1,64 +1,88 @@
 package app.v2c.ime
 
-import androidx.compose.foundation.Canvas
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import android.os.SystemClock
-import android.view.HapticFeedbackConstants
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.platform.LocalView
 import app.v2c.ime.asr.ErrorMapping
 import app.v2c.ime.asr.SourceMenuState
 import app.v2c.ime.asr.local.LocalModelPrompt
 import app.v2c.ime.asr.local.LocalModels
-import app.v2c.ime.ui.V2cTheme
 import app.v2c.ime.ffi.AsrSource
 import app.v2c.ime.keyboard.BackspaceRepeat
+import app.v2c.ime.keyboard.GoldClock
+import app.v2c.ime.keyboard.GoldTrace
+import app.v2c.ime.keyboard.RecordButton
+import app.v2c.ime.keyboard.RecordLook
 import app.v2c.ime.keyboard.SourceController
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import app.v2c.ime.keyboard.rememberGoldClock
+import app.v2c.ime.ui.LocalV2cKeyboard
+import app.v2c.ime.ui.V2cTheme
+import app.v2c.ime.ui.overlay.DONE_HOLD_SECS
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-private val KeyHeight = 56.dp
-private val MicSize = 104.dp
+/** One side key's touch cell: three of them stack beside the record button (>= 48 dp each). */
+private val SideKeyCell = 48.dp
+private val KeyRowHeight = SideKeyCell * 3
+private val SideKeyWidth = 88.dp
+private val RecordSize = 128.dp
+private val StatusHeight = 56.dp
+private val Gold = Color(0xFFF7C52B)
 
 /** Pure helper so the recording timer is easy to test. */
 internal fun formatElapsed(elapsedMs: Long): String {
@@ -71,20 +95,39 @@ fun KeyboardView(
     session: VoiceSession,
     source: SourceController,
     onOpenSetup: () -> Unit,
+    onOpenSourceSettings: () -> Unit,
     onInstallSpeechService: () -> Unit,
     onBackspace: (repeating: Boolean) -> Boolean = { false },
+    onSpace: () -> Unit = {},
     onEnter: () -> Unit = {},
 ) {
     V2cTheme {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                // Android 15+ is edge-to-edge: keep the keys above the gesture / nav bar.
-                .navigationBarsPadding(),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-        ) {
+        val colors = LocalV2cKeyboard.current
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.base)
+                    // Soft purple glow from the top left, gold from the bottom right.
+                    .drawBehind {
+                        drawRect(
+                            Brush.radialGradient(
+                                listOf(colors.glowPurple, Color.Transparent),
+                                center = Offset(size.width * 0.15f, 0f),
+                                radius = size.maxDimension * 0.7f,
+                            ),
+                        )
+                        drawRect(
+                            Brush.radialGradient(
+                                listOf(colors.glowGold, Color.Transparent),
+                                center = Offset(size.width * 0.9f, size.height),
+                                radius = size.maxDimension * 0.65f,
+                            ),
+                        )
+                    }
+                    // Android 15+ is edge-to-edge: keep the keys above the gesture / nav bar.
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (source.promptVisible) {
@@ -97,19 +140,8 @@ fun KeyboardView(
                         onDecline = source::decline,
                     )
                 }
-                TopRow(source)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    TranslateKey(session, Modifier.width(88.dp))
-                    MicKey(session)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BackspaceKey(onBackspace, Modifier.width(88.dp))
-                        EnterKey(onEnter, Modifier.width(88.dp))
-                    }
-                }
+                TopRow(source, onOpenSourceSettings)
+                KeyRow(session, onBackspace, onSpace, onEnter)
                 StatusArea(session, source, onOpenSetup, onInstallSpeechService)
             }
         }
@@ -117,135 +149,254 @@ fun KeyboardView(
 }
 
 @Composable
-private fun TopRow(source: SourceController) {
+private fun KeyRow(
+    session: VoiceSession,
+    onBackspace: (repeating: Boolean) -> Boolean,
+    onSpace: () -> Unit,
+    onEnter: () -> Unit,
+) {
+    val state = session.state
+    val recording = state is VoiceUiState.Recording
+    // The record button and the trace share one frame clock that only ticks while recording.
+    val clock = rememberGoldClock(recording, { session.level }, { session.levelEvents })
+
+    // Finish animation after a committed result (not after an error, not on first composition).
+    // Derived in the same composition as the state change, so the orb never blinks out between
+    // "recognizing" and "done".
+    val completions = session.completions
+    var finished by remember { mutableIntStateOf(completions) }
+    val finishing = completions != finished
+    LaunchedEffect(completions) {
+        if (completions == finished) return@LaunchedEffect
+        delay((DONE_HOLD_SECS * 1000).toLong())
+        finished = completions
+    }
+    val look = when {
+        state is VoiceUiState.Recording -> RecordLook.RECORDING
+        state is VoiceUiState.Recognizing -> RecordLook.RECOGNIZING
+        finishing && state is VoiceUiState.Idle -> RecordLook.DONE
+        else -> RecordLook.READY
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth().height(KeyRowHeight),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        TranslateKey(session, Modifier.width(SideKeyWidth).height(SideKeyCell * 2))
+        RecordButton(
+            look = look,
+            clock = clock,
+            description = stringResource(R.string.desc_mic),
+            recognizingDescription = stringResource(R.string.status_recognizing),
+            onPress = session::onMicPress,
+            onRelease = session::onMicRelease,
+            modifier = Modifier.size(RecordSize),
+        )
+        Column(modifier = Modifier.width(SideKeyWidth).fillMaxHeight()) {
+            BackspaceKey(onBackspace)
+            SpaceKey(onSpace)
+            EnterKey(onEnter)
+        }
+    }
+    // Kept here so the trace reads the same clock as the button.
+    RecordingTrace(state, clock)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TopRow(source: SourceController, onOpenSourceSettings: () -> Unit) {
     val plan = source.plan
     val menu = source.menu
     val reason = if (plan != null && plan.primary == AsrSource.NONE) ErrorMapping.forHint(plan.hint) else null
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().height(48.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (menu.menuOpen) {
-            // Inline menu instead of a popup window: popups are unreliable inside an IME window.
-            source.menuItems().forEach { pick ->
-                val selected = pick == menu.pick
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (menu.menuOpen) {
+                // Inline menu instead of a popup window: popups are unreliable inside an IME window.
+                source.menuItems().forEach { pick ->
+                    val selected = pick == menu.pick
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                RoundedCornerShape(50),
+                            )
+                            .clickable(role = Role.Button) { source.select(pick) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = SourceMenuState.shortLabel(pick),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                        )
+                    }
+                }
+                TextButton(onClick = source::dismissMenu) { Text("×") }
+            } else {
+                val chipDescription = stringResource(R.string.desc_source_chip)
                 Box(
                     modifier = Modifier
-                        .background(
-                            if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            },
-                            RoundedCornerShape(50),
+                        .semantics { contentDescription = chipDescription }
+                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(50))
+                        // A tap or a long press both open the menu.
+                        .combinedClickable(
+                            role = Role.Button,
+                            onLongClick = source::openMenu,
+                            onClick = source::openMenu,
                         )
-                        .pointerInput(pick) { detectTapGestures(onTap = { source.select(pick) }) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = SourceMenuState.shortLabel(pick),
+                        text = source.chipText() + " ▾",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                if (reason != null) {
+                    // A forced (or the only) source that cannot be used: say why, never switch silently.
+                    Text(
+                        text = stringResource(reason.message),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
             }
-            TextButton(onClick = source::dismissMenu) { Text("×") }
-        } else {
-            val chipDescription = stringResource(R.string.desc_source_chip)
-            Box(
-                modifier = Modifier
-                    .semantics { contentDescription = chipDescription }
-                    .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(50))
-                    .pointerInput(source) { detectTapGestures(onLongPress = { source.openMenu() }) }
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = source.chipText(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
-            if (reason != null) {
-                // A forced (or the only) source that cannot be used: say why, never switch silently.
-                Text(
-                    text = stringResource(reason.message),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
+        }
+        IconButton(onClick = onOpenSourceSettings) {
+            Icon(
+                painter = painterResource(R.drawable.ic_settings),
+                contentDescription = stringResource(R.string.desc_source_settings),
+                tint = LocalV2cKeyboard.current.onKey,
+            )
+        }
+    }
+}
+
+/** A side key: a 48 dp touch cell with a slightly smaller rounded face and an icon. */
+@Composable
+private fun SideKeyFace(icon: Int, description: String, modifier: Modifier = Modifier, height: Dp = SideKeyCell) {
+    val colors = LocalV2cKeyboard.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 3.dp)
+                .background(colors.key, RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = colors.onKey,
+                modifier = Modifier.size(24.dp),
+            )
         }
     }
 }
 
 @Composable
-private fun BackspaceKey(onBackspace: (repeating: Boolean) -> Boolean, modifier: Modifier = Modifier) {
+private fun BackspaceKey(onBackspace: (repeating: Boolean) -> Boolean) {
     val view = LocalView.current
     val repeat = remember { BackspaceRepeat() }
-    Box(
-        modifier = modifier
-            .height(KeyHeight)
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
-            .pointerInput(onBackspace) {
-                detectTapGestures(onPress = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    onBackspace(false)
-                    coroutineScope {
-                        val job = launch {
-                            var i = 0
-                            while (true) {
-                                delay(repeat.delayBeforeRepeat(i++))
-                                // Stops when the input connection changed or went away.
-                                if (!onBackspace(true)) break
-                            }
-                        }
-                        try {
-                            awaitRelease()
-                        } finally {
-                            job.cancel()
+    SideKeyFace(
+        icon = R.drawable.ic_backspace,
+        description = stringResource(R.string.key_backspace),
+        modifier = Modifier.pointerInput(onBackspace) {
+            detectTapGestures(onPress = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onBackspace(false)
+                coroutineScope {
+                    val job = launch {
+                        var i = 0
+                        while (true) {
+                            delay(repeat.delayBeforeRepeat(i++))
+                            // Stops when the input connection changed or went away.
+                            if (!onBackspace(true)) break
                         }
                     }
-                })
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(stringResource(R.string.key_backspace), color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+                    try {
+                        awaitRelease()
+                    } finally {
+                        job.cancel()
+                    }
+                }
+            })
+        },
+    )
 }
 
 @Composable
-private fun EnterKey(onEnter: () -> Unit, modifier: Modifier = Modifier) {
+private fun SpaceKey(onSpace: () -> Unit) {
     val view = LocalView.current
-    Box(
-        modifier = modifier
-            .height(KeyHeight)
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
-            .pointerInput(onEnter) {
-                detectTapGestures(
-                    onPress = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) },
-                    // Fire on release so sliding off the key cancels it (enter may send a message).
-                    onTap = { onEnter() },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(stringResource(R.string.key_enter), color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    SideKeyFace(
+        icon = R.drawable.ic_space,
+        description = stringResource(R.string.key_space),
+        // One space per tap; holding does not repeat.
+        modifier = Modifier.pointerInput(onSpace) {
+            detectTapGestures(
+                onPress = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) },
+                onTap = { onSpace() },
+            )
+        },
+    )
+}
+
+@Composable
+private fun EnterKey(onEnter: () -> Unit) {
+    val view = LocalView.current
+    SideKeyFace(
+        icon = R.drawable.ic_enter,
+        description = stringResource(R.string.key_enter),
+        modifier = Modifier.pointerInput(onEnter) {
+            detectTapGestures(
+                onPress = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) },
+                // Fire on release so sliding off the key cancels it (enter may send a message).
+                onTap = { onEnter() },
+            )
+        },
+    )
 }
 
 @Composable
 private fun TranslateKey(session: VoiceSession, modifier: Modifier = Modifier) {
-    // Greyed out without a company LAN; a tap still goes to the session, which shows
-    // "需要連上公司網路".
+    val colors = LocalV2cKeyboard.current
+    val enabled = session.translateEnabled
+    val description = stringResource(if (enabled) R.string.key_translate else R.string.desc_translate_off)
+    // Greyed out (light off) without a company LAN or cloud translation; a tap still goes to the
+    // session, which shows the reason ("需要連上公司網路或設定雲端服務").
     Box(
         modifier = modifier
-            .height(KeyHeight)
-            .alpha(if (session.translateEnabled) 1f else 0.4f)
-            .background(MaterialTheme.colorScheme.tertiaryContainer, RoundedCornerShape(16.dp))
+            .semantics {
+                contentDescription = description
+                role = Role.Button
+            }
+            .alpha(if (enabled) 1f else 0.4f)
+            .background(colors.key, RoundedCornerShape(18.dp))
             .pointerInput(session) {
                 awaitEachGesture {
                     awaitFirstDown()
@@ -258,43 +409,48 @@ private fun TranslateKey(session: VoiceSession, modifier: Modifier = Modifier) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(stringResource(R.string.key_translate), color = MaterialTheme.colorScheme.onTertiaryContainer)
+        Icon(
+            painter = painterResource(R.drawable.ic_translate),
+            contentDescription = null,
+            tint = colors.onKey,
+            modifier = Modifier.size(30.dp),
+        )
+        // Status light, top right: gold when the key works, off otherwise.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+                .size(8.dp)
+                .background(if (enabled) Gold else colors.lightOff, CircleShape),
+        )
     }
 }
 
 @Composable
-private fun MicKey(session: VoiceSession) {
-    val recording = session.state is VoiceUiState.Recording
-    val color = if (recording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    val onColor = if (recording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
+private fun RecordingTrace(state: VoiceUiState, clock: GoldClock) {
+    if (state !is VoiceUiState.Recording) return
+    var nowMs by remember(state) { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    LaunchedEffect(state) {
+        while (true) {
+            nowMs = SystemClock.uptimeMillis()
+            delay(250)
+        }
+    }
+    val description = stringResource(R.string.status_recording)
     Box(
         modifier = Modifier
-            .size(MicSize)
-            .background(color, CircleShape)
-            .pointerInput(session) {
-                awaitEachGesture {
-                    awaitFirstDown()
-                    session.onMicPress()
-                    // Wait until every pointer is up, even if the finger slides off the circle.
-                    // A real system cancel ends the event stream, which also counts as a release.
-                    do {
-                        val event = awaitPointerEvent()
-                    } while (event.changes.any { it.pressed })
-                    session.onMicRelease()
-                }
-            },
-        contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .height(StatusHeight)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        if (session.state is VoiceUiState.Recognizing) {
-            CircularProgressIndicator(color = onColor, modifier = Modifier.size(40.dp))
-        } else {
-            Icon(
-                painter = painterResource(R.drawable.ic_mic),
-                contentDescription = stringResource(R.string.desc_mic),
-                tint = onColor,
-                modifier = Modifier.size(48.dp),
-            )
-        }
+        GoldTrace(clock, Modifier.fillMaxWidth().height(40.dp))
+        Text(
+            text = formatElapsed(nowMs - state.startedAtMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 4.dp),
+        )
     }
 }
 
@@ -305,84 +461,48 @@ private fun StatusArea(
     onOpenSetup: () -> Unit,
     onInstallSpeechService: () -> Unit,
 ) {
+    // Idle and recognizing show nothing (the orb is in the button); recording shows the trace
+    // (drawn by KeyRow). Only an error shows text, with its buttons.
+    val s = session.state
+    if (s is VoiceUiState.Recording) return
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp),
+            .height(StatusHeight),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        when (val s = session.state) {
-            is VoiceUiState.Idle ->
-                Text(stringResource(R.string.status_idle), style = MaterialTheme.typography.bodyMedium)
-
-            is VoiceUiState.Recording -> RecordingStatus(s, session)
-
-            is VoiceUiState.Recognizing ->
-                Text(stringResource(R.string.status_recognizing), style = MaterialTheme.typography.bodyMedium)
-
-            is VoiceUiState.Failed -> {
-                Text(
-                    stringResource(s.kind.message),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    when (s.kind) {
-                        ErrorKind.NO_PERMISSION -> Button(onClick = onOpenSetup) {
-                            Text(stringResource(R.string.setup_button_grant))
-                        }
-                        ErrorKind.UNAVAILABLE -> Button(onClick = onInstallSpeechService) {
+        if (s is VoiceUiState.Failed) {
+            Text(
+                stringResource(s.kind.message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (s.kind) {
+                    ErrorKind.NO_PERMISSION -> Button(onClick = onOpenSetup) {
+                        Text(stringResource(R.string.setup_button_grant))
+                    }
+                    ErrorKind.UNAVAILABLE -> Button(onClick = onInstallSpeechService) {
+                        Text(stringResource(R.string.action_install_google))
+                    }
+                    ErrorKind.NO_SOURCE -> {
+                        Button(onClick = onInstallSpeechService) {
                             Text(stringResource(R.string.action_install_google))
                         }
-                        ErrorKind.NO_SOURCE -> {
-                            Button(onClick = onInstallSpeechService) {
-                                Text(stringResource(R.string.action_install_google))
-                            }
-                            Button(onClick = source::showPrompt) {
-                                Text(stringResource(R.string.action_download_local))
-                            }
-                        }
-                        ErrorKind.LOCAL_NOT_READY -> Button(onClick = source::showPrompt) {
+                        Button(onClick = source::showPrompt) {
                             Text(stringResource(R.string.action_download_local))
                         }
-                        else -> Unit
                     }
-                    TextButton(onClick = session::dismissError) {
-                        Text(stringResource(R.string.action_retry))
+                    ErrorKind.LOCAL_NOT_READY -> Button(onClick = source::showPrompt) {
+                        Text(stringResource(R.string.action_download_local))
                     }
+                    else -> Unit
+                }
+                TextButton(onClick = session::dismissError) {
+                    Text(stringResource(R.string.action_retry))
                 }
             }
         }
     }
-}
-
-@Composable
-private fun RecordingStatus(state: VoiceUiState.Recording, session: VoiceSession) {
-    var nowMs by remember(state) { mutableLongStateOf(SystemClock.uptimeMillis()) }
-    LaunchedEffect(state) {
-        while (true) {
-            nowMs = SystemClock.uptimeMillis()
-            delay(250)
-        }
-    }
-    val barColor = MaterialTheme.colorScheme.primary
-    Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
-        val levels = session.levels
-        val slot = size.width / levels.size
-        val barWidth = slot * 0.55f
-        levels.forEachIndexed { i, level ->
-            val h = size.height * (0.12f + 0.88f * level)
-            drawRoundRect(
-                color = barColor,
-                topLeft = Offset(i * slot + (slot - barWidth) / 2, (size.height - h) / 2),
-                size = Size(barWidth, h),
-                cornerRadius = CornerRadius(barWidth / 2),
-            )
-        }
-    }
-    Text(
-        text = formatElapsed(nowMs - state.startedAtMs) + "  " + stringResource(R.string.status_recording),
-        style = MaterialTheme.typography.bodyMedium,
-    )
 }

@@ -22,7 +22,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,9 +35,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.v2c.ime.R
 import app.v2c.ime.asr.SharedPrefsSourcePrefs
+import app.v2c.ime.asr.SourceMenuState
 import app.v2c.ime.ffi.AsrPick
 import app.v2c.ime.ffi.CloudUse
 import app.v2c.ime.ffi.UniffiV2cFfi
+import app.v2c.ime.ffi.V2cFfi
 import app.v2c.ime.net.ConnectivityNetworkValidity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -51,14 +52,33 @@ import kotlinx.coroutines.withContext
  * Privacy: the typed key lives only in `remember` state (not in the saved instance state), is
  * shown masked, and goes straight to [CloudRepository] / the FFI. Nothing here logs.
  */
+/** The setup page's cloud plumbing, shared by the cloud services block and the config-file block. */
+class CloudSetup(val repo: CloudRepository, val ffi: V2cFfi, val runtime: CloudRuntime) {
+    /** A recognition service is saved (the keyboard menu then offers "cloud"). Reads prefs. */
+    fun asrConfigured(): Boolean = repo.services().any { CloudUse.ASR in it.uses }
+}
+
 @Composable
-fun CloudSettingsSection() {
+fun rememberCloudSetup(): CloudSetup {
     val context = LocalContext.current
-    val repo = remember { CloudRepository.create(context) }
-    val ffi = remember { UniffiV2cFfi() }
-    val runtime = remember { CloudRuntime(repo, ffi, ConnectivityNetworkValidity(context)) }
+    return remember {
+        val repo = CloudRepository.create(context)
+        val ffi = UniffiV2cFfi()
+        CloudSetup(repo, ffi, CloudRuntime(repo, ffi, ConnectivityNetworkValidity(context)))
+    }
+}
+
+/**
+ * [version] is bumped by the caller when another block (the config-file import) changed the
+ * services; [onChanged] is called after this block saved or removed one.
+ */
+@Composable
+fun CloudSettingsSection(setup: CloudSetup, version: Int, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val repo = setup.repo
+    val ffi = setup.ffi
+    val runtime = setup.runtime
     val scope = rememberCoroutineScope()
-    var version by remember { mutableIntStateOf(0) }
     var editing by remember { mutableStateOf<CloudKind?>(null) }
 
     // Opening the setup page loads settings and keys into the FFI (changes apply from the next sentence).
@@ -83,15 +103,6 @@ fun CloudSettingsSection() {
                     stringResource(R.string.cloud_one_per_use),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ConfigFileControls(
-                    repo = repo,
-                    ffi = ffi,
-                    onApplied = {
-                        runtime.reload()
-                        resetPickIfCloudGone(context, repo)
-                    },
-                    onChanged = { version++ },
                 )
             }
             CloudKind.entries.forEach { kind ->
@@ -127,7 +138,7 @@ fun CloudSettingsSection() {
                                 runtime.reload()
                                 resetPickIfCloudGone(context, repo)
                                 ok
-                            }.also { version++ }
+                            }.also { onChanged() }
                         },
                         onRemove = {
                             scope.launch {
@@ -137,7 +148,7 @@ fun CloudSettingsSection() {
                                     resetPickIfCloudGone(context, repo)
                                 }
                                 editing = null
-                                version++
+                                onChanged()
                             }
                         },
                     )
@@ -147,11 +158,36 @@ fun CloudSettingsSection() {
     }
 }
 
-/** A forced "cloud" source makes no sense once no recognition service is left. */
+/**
+ * "設定檔" block (moved under "更多" on the setup page): import / export the cloud services.
+ * [onChanged] runs on the main thread after an import was applied.
+ */
+@Composable
+fun CloudConfigFileSection(setup: CloudSetup, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ConfigFileControls(
+            repo = setup.repo,
+            ffi = setup.ffi,
+            onApplied = {
+                setup.runtime.reload()
+                resetPickIfCloudGone(context, setup.repo)
+            },
+            onChanged = onChanged,
+        )
+    }
+}
+
+/**
+ * A forced "cloud" source makes no sense once no recognition service is left: fall back like
+ * an unchecked source (auto, or the first source still listed in the keyboard menu).
+ */
 private fun resetPickIfCloudGone(context: android.content.Context, repo: CloudRepository) {
     if (repo.services().none { CloudUse.ASR in it.uses }) {
         val prefs = SharedPrefsSourcePrefs(context)
-        if (prefs.pick == AsrPick.CLOUD) prefs.pick = AsrPick.AUTO
+        if (prefs.pick == AsrPick.CLOUD) {
+            prefs.pick = SourceMenuState.fallbackPick(AsrPick.CLOUD, cloudConfigured = false, enabled = prefs.enabledPicks)
+        }
     }
 }
 

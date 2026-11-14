@@ -265,3 +265,15 @@
   - [x] 本次 24 行日誌：0 ERROR、0 金鑰、0 中文；詞庫只記筆數；`config.toml` 沒有金鑰、未被改動
   - [ ] 🧑 第 4.1 節介面目視、4.2 節 X11 浮動標籤（選做）、4.3 節說話輸入：見 human-checklist「Linux 0.3.0 重新打包」
 - [ ] 🧑 安裝 0.3.0（Windows、Android、Linux）實機驗收：見 `tasks/human-checklist.md` Phase 5 與 T4.10 項目
+## Android 鍵盤與 App 介面極簡化（2026-11-14，分支 `t2.x-android-slim`）
+> 計畫：金色錄音動畫與 Windows 0.3.0 一致、刪減鍵盤窗格與設定頁；功能不變，只改排版、圖示、動畫，加一個「鍵盤來源」勾選設定。
+- [x] 動畫邏輯移植成純 Kotlin（`ui/overlay/GoldWave.kt`，對照桌面 `wave.js`）＋單元測試 `GoldWaveTest`（對照 `overlay-wave.test.js`）
+- [x] 繪圖元件：`keyboard/GoldTrace.kt`（金色心電圖、左側紫點、右側淡出）、`keyboard/GoldOrb.kt`（金色液體圓球、白熱、發光）、`keyboard/RecordButton.kt`（紫點＋金圈、錄音呼吸、停止方塊；辨識中換成圓球）、`keyboard/GoldClock.kt`（只在錄音時逐幀）
+- [x] `KeyboardView.kt` 重排：紫金柔光底色（亮／暗 token 在 `V2cTheme.kt`）、來源標籤 ▾（點一下或長按開選單）＋齒輪、翻譯鍵圖示＋燈號、右欄 ⌫／␣／↵ 圖示鍵、待命不顯示提示、移除舊長條波形
+- [x] 空白鍵：`EditorKeys.space()` 點一下輸入一個空白＋測試
+- [x] 鍵盤來源勾選：`SourceMenuState.visibleItems`／`toggleEnabled`／`fallbackPick`／`setEnabled`、`SourcePrefs.enabledPicks`（鍵 `enabled`，預設全部）＋ `SourceMenuTest` 擴充；鍵盤開啟時重讀
+- [x] 齒輪 → `SetupActivity`（extra `v2c.section=keyboard`，含 `onNewIntent`）捲到「鍵盤來源」
+- [x] 設定頁：三步完成後收成「✓ 已可使用」（可展開）；主畫面只留 鍵盤來源、雲端服務、試用；「怎麼用」與匯入／匯出移到「更多」
+- [x] 文件：`v2cplan.md`、`tasks/plan.md` 第 8 節、`docs/android-install.md`
+- [x] 獨立審查 agent 審 diff：APPROVE；兩個小問題已修（只勾雲端後刪掉雲端，「自動」保持勾選；齒輪加 `FLAG_ACTIVITY_CLEAR_TOP`，App 在背景也會捲到）＋測試，共 249 項單元測試、lint 0 錯誤
+- [x] 🧑 實機試用（2026-11-14，Samsung SM-S9180 安裝 debug APK `releases/v2c_android-slim_debug.apk`）：你確認「看起來沒有問題」，核准合併；細項仍可對照 `tasks/human-checklist.md`「Android 鍵盤極簡化」
