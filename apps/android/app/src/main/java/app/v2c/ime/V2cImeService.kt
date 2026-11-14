@@ -244,7 +244,7 @@ class V2cImeService :
     /** Opens the setup app; [section] (e.g. [SetupActivity.SECTION_KEYBOARD]) scrolls to that block. */
     private fun openSetup(section: String? = null) {
         val intent = Intent(this, SetupActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (section != null) intent.putExtra(SetupActivity.EXTRA_SECTION, section)
         startActivity(intent)
     }

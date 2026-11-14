@@ -181,4 +181,17 @@ class SourceMenuTest {
         assertEquals(setOf(AsrPick.TEA, AsrPick.LOCAL), SourceMenuState.parseEnabled(setOf("TEA", "LOCAL", "x")))
         assertTrue(InMemorySourcePrefs().enabledPicks.containsAll(all))
     }
+
+    @Test
+    fun onlyCloudCheckedAfterCloudRemovedShowsAutoAsAKeptEntry() {
+        val onlyCloud = setOf(AsrPick.CLOUD)
+        // Cloud gone: the menu falls back to auto, and auto (the last visible entry) stays locked.
+        assertEquals(listOf(AsrPick.AUTO), SourceMenuState.visibleItems(cloudConfigured = false, enabled = onlyCloud))
+        assertEquals(onlyCloud, SourceMenuState.toggleEnabled(onlyCloud, AsrPick.AUTO, on = false, cloudConfigured = false))
+        // Checking another source keeps auto checked instead of silently dropping it.
+        assertEquals(
+            setOf(AsrPick.CLOUD, AsrPick.AUTO, AsrPick.TEA),
+            SourceMenuState.toggleEnabled(onlyCloud, AsrPick.TEA, on = true, cloudConfigured = false),
+        )
+    }
 }

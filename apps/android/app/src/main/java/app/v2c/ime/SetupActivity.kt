@@ -323,7 +323,8 @@ private fun KeyboardSourcesCard(cloudConfigured: Boolean) {
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
         )
         SourceMenuState.itemsFor(cloudConfigured).forEach { pick ->
-            val checked = pick in enabled
+            // Show what the menu really lists (an all-hidden set falls back to auto).
+            val checked = pick in SourceMenuState.visibleItems(cloudConfigured, enabled)
             // The last listed source cannot be unchecked: its box is shown disabled.
             val canToggle = !checked ||
                 SourceMenuState.toggleEnabled(enabled, pick, on = false, cloudConfigured = cloudConfigured) != enabled

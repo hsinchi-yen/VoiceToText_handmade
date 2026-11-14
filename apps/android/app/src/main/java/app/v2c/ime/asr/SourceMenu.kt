@@ -93,8 +93,10 @@ data class SourceMenuState(
             on: Boolean,
             cloudConfigured: Boolean,
         ): Set<AsrPick> {
-            if (on) return enabled + pick
-            val next = enabled - pick
+            // Start from what the menu shows, so an implicit auto fallback becomes a real entry.
+            val base = enabled + visibleItems(cloudConfigured, enabled)
+            if (on) return base + pick
+            val next = base - pick
             return if (itemsFor(cloudConfigured).none { it in next }) enabled else next
         }
 
