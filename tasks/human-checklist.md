@@ -267,7 +267,7 @@ agent 做完自己的部分後會在這裡新增項目，然後停下來等你�
 - [ ] （選做，登入選「Ubuntu on Xorg」）浮動標籤：金色波形從左邊紫點往右流；放開縮成圓球、金色液體上升、完成補滿發白光後約 0.55 秒淡出；雙擊右 Ctrl 顯示左紫點＋金色「按右 Ctrl 結束」；透明背景與置中有問題就記下來
 
 ### Android 鍵盤極簡化（2026-11-14，分支 `t2.x-android-slim`；agent 已完成建置、lint、單元測試，畫面與動畫要實機看）
-- [ ] 安裝分支建出的 debug APK（`apps/android/app/build/outputs/apk/debug/app-debug.apk`，debug 簽章與正式版不同，需先解除安裝正式版，或用 `tools/build-android.ps1` 建正式版再覆蓋）
+- [x] （2026-11-14 已用 adb 裝到 SM-S9180；你試用後確認沒有問題）安裝分支建出的 debug APK（`releases/v2c_android-slim_debug.apk`，即 `apps/android/app/build/outputs/apk/debug/app-debug.apk`，debug 簽章與正式版不同，需先解除安裝正式版，或用 `tools/build-android.ps1` 建正式版再覆蓋）
 - [ ] 底色：淡淡的紫（左上）＋金（右下）柔光，鍵盤後面是黑色或白色的 App 都看得清楚圖示與錯誤文字；透明度太淡或太濃就記下來
 - [ ] 待命：錄音鍵是紫色中心點＋金色外圈，鍵盤下方沒有「點一下麥克風開始說話」之類的文字
 - [ ] 錄音：外圈隨音量發亮呼吸、中心點變成圓角方塊；鍵盤下方整寬金色心電圖從左邊紫點進來往右流、右邊淡出，右側小字計時；系統辨識與區網／本機兩種錄音都會動

@@ -275,5 +275,5 @@
 - [x] 齒輪 → `SetupActivity`（extra `v2c.section=keyboard`，含 `onNewIntent`）捲到「鍵盤來源」
 - [x] 設定頁：三步完成後收成「✓ 已可使用」（可展開）；主畫面只留 鍵盤來源、雲端服務、試用；「怎麼用」與匯入／匯出移到「更多」
 - [x] 文件：`v2cplan.md`、`tasks/plan.md` 第 8 節、`docs/android-install.md`
-- [ ] 獨立審查 agent 審 diff
-- [ ] 🧑 實機目視與操作：見 `tasks/human-checklist.md`「Android 鍵盤極簡化」
+- [x] 獨立審查 agent 審 diff：APPROVE；兩個小問題已修（只勾雲端後刪掉雲端，「自動」保持勾選；齒輪加 `FLAG_ACTIVITY_CLEAR_TOP`，App 在背景也會捲到）＋測試，共 249 項單元測試、lint 0 錯誤
+- [x] 🧑 實機試用（2026-11-14，Samsung SM-S9180 安裝 debug APK `releases/v2c_android-slim_debug.apk`）：你確認「看起來沒有問題」，核准合併；細項仍可對照 `tasks/human-checklist.md`「Android 鍵盤極簡化」
