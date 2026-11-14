@@ -53,16 +53,16 @@ object ErrorMapping {
             VoiceMode.DICTATE -> Finished.Commit(polisher?.polish(result.text) ?: result.text)
             VoiceMode.TRANSLATE -> when (val t = translator.translate(result.text)) {
                 is TranslateResult.Text -> Finished.Commit(t.text)
-                is TranslateResult.Failure -> Finished.Error(
-                    when (t.reason) {
-                        TranslateFailure.NEEDS_LAN -> ErrorKind.NEEDS_LAN
-                        TranslateFailure.LAN_ONLY -> ErrorKind.TRANSLATE_LAN_ONLY
-                        TranslateFailure.CLOUD_NOT_READY -> ErrorKind.TRANSLATE_CLOUD_NOT_READY
-                        TranslateFailure.EMPTY -> ErrorKind.NO_SPEECH
-                        TranslateFailure.FAILED -> ErrorKind.TRANSLATE_FAILED
-                    },
-                )
+                is TranslateResult.Failure -> Finished.Error(forTranslate(t.reason))
             }
         }
+    }
+
+    fun forTranslate(reason: TranslateFailure): ErrorKind = when (reason) {
+        TranslateFailure.NEEDS_LAN -> ErrorKind.NEEDS_LAN
+        TranslateFailure.LAN_ONLY -> ErrorKind.TRANSLATE_LAN_ONLY
+        TranslateFailure.CLOUD_NOT_READY -> ErrorKind.TRANSLATE_CLOUD_NOT_READY
+        TranslateFailure.EMPTY -> ErrorKind.NO_SPEECH
+        TranslateFailure.FAILED -> ErrorKind.TRANSLATE_FAILED
     }
 }

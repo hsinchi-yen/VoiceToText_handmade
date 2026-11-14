@@ -136,9 +136,13 @@ class VoiceSession(
 
     private fun press(mode: VoiceMode) {
         val idle = state !is VoiceUiState.Recording && state !is VoiceUiState.Recognizing
-        if (idle && mode == VoiceMode.TRANSLATE && !translateEnabled) {
-            fail(ErrorKind.NEEDS_LAN)
-            return
+        if (idle && mode == VoiceMode.TRANSLATE) {
+            // The translation route has no service now: say why (needs the LAN, LAN-only, cloud not ready).
+            val blocked = translator.unavailable()
+            if (blocked != null) {
+                fail(ErrorMapping.forTranslate(blocked))
+                return
+            }
         }
         val action = detector.onPress(SystemClock.uptimeMillis())
         if (action == TapHoldDetector.Action.START) activeMode = mode

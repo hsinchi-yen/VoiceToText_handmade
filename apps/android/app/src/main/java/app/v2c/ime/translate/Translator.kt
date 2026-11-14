@@ -49,6 +49,16 @@ class Translator(
 ) {
     fun keyState(): TranslateKeyState = TranslateKeyState.of(router.target(RoutePurpose.TRANSLATE))
 
+    /** Why the translate key cannot be used right now, or null when the route has a service. */
+    fun unavailable(): TranslateFailure? =
+        (router.target(RoutePurpose.TRANSLATE) as? LlmTarget.None)?.let { failureOf(it.reason) }
+
+    private fun failureOf(reason: Unavailable): TranslateFailure = when (reason) {
+        Unavailable.NEEDS_LAN -> TranslateFailure.NEEDS_LAN
+        Unavailable.LAN_ONLY -> TranslateFailure.LAN_ONLY
+        Unavailable.CLOUD_NOT_READY -> TranslateFailure.CLOUD_NOT_READY
+    }
+
     fun translate(chinese: String): TranslateResult {
         if (chinese.isBlank()) return TranslateResult.Failure(TranslateFailure.EMPTY)
         val target = router.target(RoutePurpose.TRANSLATE)
@@ -56,13 +66,7 @@ class Translator(
         val id = when (target) {
             is LlmTarget.None -> {
                 log.log("translate unavailable $via")
-                return TranslateResult.Failure(
-                    when (target.reason) {
-                        Unavailable.NEEDS_LAN -> TranslateFailure.NEEDS_LAN
-                        Unavailable.LAN_ONLY -> TranslateFailure.LAN_ONLY
-                        Unavailable.CLOUD_NOT_READY -> TranslateFailure.CLOUD_NOT_READY
-                    },
-                )
+                return TranslateResult.Failure(failureOf(target.reason))
             }
             is LlmTarget.Lan -> target.serviceId
             is LlmTarget.Cloud -> target.serviceId

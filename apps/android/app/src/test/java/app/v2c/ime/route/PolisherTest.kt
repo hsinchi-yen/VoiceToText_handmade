@@ -134,6 +134,10 @@ class PolisherTest {
         assertEquals(TranslateResult.Failure(TranslateFailure.LAN_ONLY), translator(LanSite.UNREACHABLE).translate("你好"))
         assertFalse(translator(LanSite.UNREACHABLE).keyState().enabled)
         assertTrue(translator(LanSite.RD).keyState().enabled)
+        // The key press shows the reason before recording starts.
+        assertEquals(TranslateFailure.LAN_ONLY, translator(LanSite.UNREACHABLE).unavailable())
+        assertEquals(ErrorKind.TRANSLATE_LAN_ONLY, ErrorMapping.forTranslate(TranslateFailure.LAN_ONLY))
+        assertEquals(null, translator(LanSite.RD).unavailable())
         assertTrue(ffi.translateCalls.isEmpty())
     }
 
