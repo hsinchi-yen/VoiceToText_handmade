@@ -16,7 +16,10 @@ use v2c_core::error::{ProviderErrorKind, Stage};
 use v2c_core::llm::LlmProvider;
 use v2c_core::postprocess::zh_tw::to_zh_tw;
 use v2c_core::prompts;
-use v2c_core::route::{build_cloud_asr, build_cloud_llm, cloud_http_client, CloudHttp};
+use v2c_core::route::{
+    build_cloud_asr, build_cloud_llm, cloud_http_client, suggested_models, test_connection, Check,
+    CloudHttp, ProbeOptions,
+};
 use v2c_core::secrets::{ApiKey, MemorySecretStore, SecretStore};
 use v2c_core::V2cError;
 
@@ -162,6 +165,63 @@ pub struct CloudServiceConfig {
 pub struct TestResult {
     pub latency_ms: u64,
     pub error: Option<FfiError>,
+}
+
+/// Result of [`crate::cloud_models`]: the service's model list split per purpose (see
+/// [`models_by_purpose`]), the suggested model first. Both empty when the service has no
+/// list (many self-hosted servers).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CloudModelChoices {
+    /// Models offered for speech recognition.
+    pub asr: Vec<String>,
+    /// Models offered for polish and translation.
+    pub text: Vec<String>,
+}
+
+/// Listing models is not on the typing path; allow a slow network.
+const LIST_MODELS_TIMEOUT_MS: u64 = 5000;
+
+/// Splits a model list into (speech recognition, text) choices, each with the kind's
+/// suggested model first. By name only, since no provider's list says which models take
+/// audio: Gemini models all do except Gemma; OpenAI recognition models are the
+/// `*transcribe*` / `whisper*` ones and nothing else; Claude has no recognition; a custom
+/// endpoint's list is offered for both. Mirrors `models_by_purpose` in the desktop's
+/// `commands/cloud.rs`: keep the two in sync.
+pub(crate) fn models_by_purpose(kind: CloudKind, models: &[String]) -> (Vec<String>, Vec<String>) {
+    let lower = |m: &String| m.to_ascii_lowercase();
+    let speech_only = |m: &String| {
+        let m = lower(m);
+        m.contains("transcribe") || m.contains("whisper")
+    };
+    let (asr, text): (Vec<String>, Vec<String>) = match kind {
+        CloudKind::Gemini => (
+            models
+                .iter()
+                .filter(|m| !lower(m).contains("gemma"))
+                .cloned()
+                .collect(),
+            models.to_vec(),
+        ),
+        CloudKind::OpenAi => (
+            models.iter().filter(|m| speech_only(m)).cloned().collect(),
+            models.iter().filter(|m| !speech_only(m)).cloned().collect(),
+        ),
+        CloudKind::Claude => (Vec::new(), models.to_vec()),
+        CloudKind::OpenAiCompat => (models.to_vec(), models.to_vec()),
+    };
+    let suggested = suggested_models(kind);
+    (
+        suggested_first(asr, suggested.asr),
+        suggested_first(text, suggested.llm),
+    )
+}
+
+fn suggested_first(mut list: Vec<String>, suggested: Option<&str>) -> Vec<String> {
+    if let Some(i) = suggested.and_then(|s| list.iter().position(|m| m == s)) {
+        let m = list.remove(i);
+        list.insert(0, m);
+    }
+    list
 }
 
 const TEST_TONE_RATE: u32 = 16_000;
@@ -398,6 +458,36 @@ impl Registry {
             }
         }
         Ok(started.elapsed().as_millis() as u64)
+    }
+
+    /// The service's model list (`GET /models`) split per purpose. A key the server rejects
+    /// or an unreachable host is an error; a server without a list gives empty choices.
+    pub(crate) async fn models(&self, service_id: &str) -> Result<CloudModelChoices, FfiError> {
+        let svc = self.service(service_id)?;
+        let timeout = Duration::from_millis(LIST_MODELS_TIMEOUT_MS);
+        let opts = ProbeOptions {
+            asr: false,
+            llm: false,
+            asr_timeout: timeout,
+            llm_timeout: timeout,
+        };
+        let probe = test_connection(svc, &self.keys, &self.http, &opts).await?;
+        match probe.models_check {
+            Check::Failed(kind) => Err(FfiError::from(V2cError::Provider {
+                stage: Stage::Polish,
+                provider: svc.id.clone(),
+                kind,
+            })),
+            Check::TimedOut => Err(FfiError::Timeout),
+            _ => {
+                let (asr, text) = probe
+                    .models
+                    .as_deref()
+                    .map(|m| models_by_purpose(svc.kind, m))
+                    .unwrap_or_default();
+                Ok(CloudModelChoices { asr, text })
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1073,6 +1163,94 @@ mod cloud_tests {
             );
             assert_eq!(run(r.translate("好", "g")).unwrap(), "Good.");
         });
+    }
+
+    #[test]
+    fn model_list_is_split_per_purpose() {
+        with_server(|server, rt| {
+            rt.block_on(
+                Mock::given(method("GET"))
+                    .and(path("/v1beta/models"))
+                    .and(header("x-goog-api-key", "AIza-1"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": [
+                        {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemma-4-27b-it", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.1-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.8-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]}
+                    ]})))
+                    .mount(server),
+            );
+            let base = format!("{}/v1beta", server.uri());
+            let r = Registry::from_cloud(
+                vec![cfg("g", CloudProvider::Gemini, Some(&base))],
+                keys("g", "AIza-1"),
+            )
+            .unwrap();
+            let m = run(r.models("g")).unwrap();
+            assert_eq!(
+                m.asr,
+                [
+                    "gemini-3.1-flash-lite",
+                    "gemini-3.6-flash",
+                    "gemini-3.5-flash-lite"
+                ]
+            );
+            assert_eq!(
+                m.text,
+                [
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.6-flash",
+                    "gemma-4-27b-it",
+                    "gemini-3.1-flash-lite"
+                ]
+            );
+            // Only the list was asked for: no audio or text was sent.
+            let reqs = rt.block_on(server.received_requests()).unwrap();
+            assert!(reqs.iter().all(|r| r.method.as_str() == "GET"));
+        });
+    }
+
+    #[test]
+    fn model_list_errors_and_missing_list() {
+        with_server(|server, rt| {
+            rt.block_on(
+                Mock::given(method("GET"))
+                    .and(path("/bad/models"))
+                    .respond_with(ResponseTemplate::new(401))
+                    .mount(server),
+            );
+            let bad = format!("{}/bad", server.uri());
+            let none = format!("{}/none", server.uri());
+            let mut keys = keys("o", "sk-1");
+            keys.insert("c".into(), "k".into());
+            let r = Registry::from_cloud(
+                vec![
+                    cfg("o", CloudProvider::Openai, Some(&bad)),
+                    cfg("c", CloudProvider::Custom, Some(&none)),
+                ],
+                keys,
+            )
+            .unwrap();
+            assert_eq!(run(r.models("o")).unwrap_err(), FfiError::Unauthorized);
+            // A server without `/models` (404) just has nothing to offer.
+            let m = run(r.models("c")).unwrap();
+            assert!(m.asr.is_empty() && m.text.is_empty());
+            assert_eq!(run(r.models("x")).unwrap_err(), FfiError::UnknownService);
+        });
+    }
+
+    #[test]
+    fn openai_models_split_recognition_from_text() {
+        let ids: Vec<String> = ["gpt-6-luna", "whisper-1", "gpt-transcribe"]
+            .map(String::from)
+            .to_vec();
+        let (asr, text) = models_by_purpose(CloudKind::OpenAi, &ids);
+        assert_eq!(asr, ["gpt-transcribe", "whisper-1"]);
+        assert_eq!(text, ["gpt-6-luna"]);
+        let (asr, text) = models_by_purpose(CloudKind::Claude, &["claude-haiku-5-5".into()]);
+        assert!(asr.is_empty());
+        assert_eq!(text, ["claude-haiku-5-5"]);
     }
 
     #[test]
