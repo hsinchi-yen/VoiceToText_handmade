@@ -117,6 +117,46 @@ private val DarkStatus = V2cStatusColors(
 
 val LocalV2cStatus = staticCompositionLocalOf { LightStatus }
 
+/**
+ * Keyboard pane colors: a translucent v2c purple -> gold glow (Gemini-like soft light) over an
+ * almost opaque [base], so key icons and error text keep their contrast whatever is behind the
+ * IME window (often plain black with adjustResize apps). [key] / [onKey] are the side keys.
+ */
+@Immutable
+data class V2cKeyboardColors(
+    val base: Color,
+    val glowPurple: Color,
+    val glowGold: Color,
+    val key: Color,
+    val onKey: Color,
+    /** Fill inside the record button's gold ring. */
+    val recordFill: Color,
+    /** The translate key's status light when the key is unavailable. */
+    val lightOff: Color,
+)
+
+private val LightKeyboard = V2cKeyboardColors(
+    base = Color(0xF2F6F2FB),
+    glowPurple = Color(0x335A4FCF),
+    glowGold = Color(0x2EF7C52B),
+    key = Color(0x99FFFFFF),
+    onKey = Color(0xFF47464F),
+    recordFill = Color(0xCCFFFFFF),
+    lightOff = Color(0xFFB9B6C2),
+)
+
+private val DarkKeyboard = V2cKeyboardColors(
+    base = Color(0xF2141318),
+    glowPurple = Color(0x409B7BFF),
+    glowGold = Color(0x24F7C52B),
+    key = Color(0x1AFFFFFF),
+    onKey = Color(0xFFE5E1E9),
+    recordFill = Color(0x33000000),
+    lightOff = Color(0xFF5C5A63),
+)
+
+val LocalV2cKeyboard = staticCompositionLocalOf { LightKeyboard }
+
 /** Desktop radii: xs 4, sm 8, md 12, lg 16, xl 28 (buttons are pills). */
 private val V2cShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
@@ -151,7 +191,10 @@ private val V2cTypography = Typography().let { base ->
 @Composable
 fun V2cTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val colors: ColorScheme = if (dark) DarkColors else LightColors
-    CompositionLocalProvider(LocalV2cStatus provides if (dark) DarkStatus else LightStatus) {
+    CompositionLocalProvider(
+        LocalV2cStatus provides if (dark) DarkStatus else LightStatus,
+        LocalV2cKeyboard provides if (dark) DarkKeyboard else LightKeyboard,
+    ) {
         MaterialTheme(
             colorScheme = colors,
             shapes = V2cShapes,

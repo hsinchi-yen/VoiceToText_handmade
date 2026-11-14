@@ -12,6 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -75,8 +76,18 @@ class VoiceSession(
     var state: VoiceUiState by mutableStateOf(VoiceUiState.Idle)
         private set
 
-    /** Recent normalized mic levels (0..1) for the waveform, newest last. */
-    var levels: FloatArray by mutableStateOf(FloatArray(WAVE_BARS))
+    /**
+     * Latest normalized mic level (0..1) and a counter bumped on every level event (also for an
+     * unchanged value), read by the animation's frame loop. Plain fields, not Compose state:
+     * ~10 Hz events must not recompose the keyboard. Main thread only.
+     */
+    var level: Float = 0f
+        private set
+    var levelEvents: Int = 0
+        private set
+
+    /** Bumped each time a result was committed; the record button plays its finish animation. */
+    var completions: Int by mutableIntStateOf(0)
         private set
 
     /** Current company LAN (cached detection); drives the translate key's enabled state. */
@@ -84,7 +95,7 @@ class VoiceSession(
         private set
 
     /** Bumped when cloud readiness may have changed, so the translate key recomposes. */
-    private var cloudVersion by mutableStateOf(0)
+    private var cloudVersion by mutableIntStateOf(0)
 
     /** The key works on a company LAN (Qwen) or with a ready cloud translation service. */
     val translateEnabled: Boolean
@@ -187,7 +198,7 @@ class VoiceSession(
         }
         recognizer = rec
         rec.setRecognitionListener(listener)
-        levels = FloatArray(WAVE_BARS)
+        resetLevel()
         state = VoiceUiState.Recording(SystemClock.uptimeMillis())
         rec.startListening(buildIntent())
     }
@@ -204,7 +215,7 @@ class VoiceSession(
     }
 
     private fun startPcm() {
-        levels = FloatArray(WAVE_BARS)
+        resetLevel()
         val started = recorder.start(::pushLevel)
         if (!started) {
             fail(ErrorKind.GENERIC)
@@ -236,6 +247,7 @@ class VoiceSession(
         when (finished) {
             is Finished.Commit -> {
                 onText(finished.text)
+                completions++
                 state = VoiceUiState.Idle
             }
             is Finished.Error -> fail(finished.kind)
@@ -243,10 +255,13 @@ class VoiceSession(
     }
 
     private fun pushLevel(level: Float) {
-        val next = FloatArray(WAVE_BARS)
-        System.arraycopy(levels, 1, next, 0, WAVE_BARS - 1)
-        next[WAVE_BARS - 1] = level
-        levels = next
+        this.level = level
+        levelEvents++
+    }
+
+    private fun resetLevel() {
+        level = 0f
+        levelEvents++
     }
 
     private fun systemAvailable() = SpeechRecognizer.isRecognitionAvailable(context)
@@ -302,7 +317,7 @@ class VoiceSession(
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
 
         override fun onRmsChanged(rmsdB: Float) {
-            // rmsdB is roughly -2..10; keep a rolling window of normalized levels.
+            // rmsdB is roughly -2..10; normalize it to 0..1 for the gold trace.
             pushLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f))
         }
 
@@ -370,7 +385,6 @@ class VoiceSession(
     }
 
     companion object {
-        const val WAVE_BARS = 32
         const val SILENCE_MS = 3_000L
         const val LANGUAGE_TAG = "zh-TW"
     }

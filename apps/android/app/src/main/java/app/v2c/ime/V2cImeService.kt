@@ -101,9 +101,11 @@ class V2cImeService :
                 KeyboardView(
                     session = session,
                     source = source,
-                    onOpenSetup = ::openSetup,
+                    onOpenSetup = { openSetup() },
+                    onOpenSourceSettings = { openSetup(SetupActivity.SECTION_KEYBOARD) },
                     onInstallSpeechService = ::openSpeechServiceInStore,
                     onBackspace = editorKeys::backspace,
+                    onSpace = editorKeys::space,
                     onEnter = editorKeys::enter,
                 )
             }
@@ -117,7 +119,8 @@ class V2cImeService :
         networkWatcher.start()
         refreshLan()
         refreshCloud()
-        source.refresh()
+        // The setup page may have changed which sources the menu lists.
+        source.reload()
     }
 
     override fun onWindowHidden() {
@@ -238,10 +241,12 @@ class V2cImeService :
         }
     }
 
-    private fun openSetup() {
-        startActivity(
-            Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+    /** Opens the setup app; [section] (e.g. [SetupActivity.SECTION_KEYBOARD]) scrolls to that block. */
+    private fun openSetup(section: String? = null) {
+        val intent = Intent(this, SetupActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (section != null) intent.putExtra(SetupActivity.EXTRA_SECTION, section)
+        startActivity(intent)
     }
 
     private fun openSpeechServiceInStore() {
