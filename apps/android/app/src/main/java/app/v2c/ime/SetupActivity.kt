@@ -106,6 +106,9 @@ class SetupActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Keep the counter across recreation: the screen's saved "handled" seq survives it too,
+        // so restarting at 0 would make the next gear tap look already handled.
+        requests = savedInstanceState?.getInt(STATE_REQUESTS) ?: 0
         // Only on a fresh start: a recreated Activity (rotation) keeps its scroll position.
         if (savedInstanceState == null) handle(intent)
         setContent {
@@ -115,6 +118,11 @@ class SetupActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_REQUESTS, requests)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -131,6 +139,7 @@ class SetupActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SECTION = "v2c.section"
         const val SECTION_KEYBOARD = "keyboard"
+        private const val STATE_REQUESTS = "v2c.section_requests"
     }
 }
 

@@ -281,7 +281,12 @@ class LiveStatus(private val context: Context, private val setup: CloudSetup) {
                 }
             }
             localReady = localModelInstalled()
-            detector.refresh()
+            try {
+                detector.refresh()
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                // The page closed (executor shut down) while this probe was still running.
+                return@withContext
+            }
         }
         tick++
     }
