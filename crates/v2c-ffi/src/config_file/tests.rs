@@ -86,18 +86,8 @@ fn desktop_export_is_classified() {
 
 #[test]
 fn polish_route_becomes_the_polish_service() {
-    let text = "[v2c]
-format = 1
-[route]
-polish = \"c\"
-translate = \"g\"
-        [[cloud]]
-id = \"g\"
-kind = \"gemini\"
-[[cloud]]
-id = \"c\"
-kind = \"claude\"
-";
+    let text = "[v2c]\nformat = 1\n[route]\npolish = \"c\"\ntranslate = \"g\"\n\
+        [[cloud]]\nid = \"g\"\nkind = \"gemini\"\n[[cloud]]\nid = \"c\"\nkind = \"claude\"\n";
     let p = preview(text, &[], &[]);
     assert_eq!(p.error_code, None);
     assert_eq!(p.polish_service.as_deref(), Some("cloud-claude"));
@@ -120,17 +110,8 @@ kind = \"claude\"
 
 #[test]
 fn duplicate_prefers_polish_route_after_asr_and_translate() {
-    let text = "[v2c]
-format = 1
-[route]
-polish = \"b\"
-        [[cloud]]
-id = \"a\"
-kind = \"gemini\"
-[[cloud]]
-id = \"b\"
-kind = \"gemini\"
-";
+    let text = "[v2c]\nformat = 1\n[route]\npolish = \"b\"\n\
+        [[cloud]]\nid = \"a\"\nkind = \"gemini\"\n[[cloud]]\nid = \"b\"\nkind = \"gemini\"\n";
     let p = preview(text, &[], &[]);
     assert_eq!(p.services[0].source_id, "b");
     assert_eq!(p.polish_service.as_deref(), Some("cloud-gemini"));
