@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde_json::json;
 
 use super::LlmProvider;
-use crate::asr::gemini::GeminiCall;
+use crate::asr::gemini::{GeminiCall, ThinkingSupport};
 use crate::asr::http::{CallSite, CloudHttp};
 use crate::error::Stage;
 use crate::secrets::ApiKey;
@@ -18,6 +18,7 @@ pub struct GeminiLlm {
     api_key: ApiKey,
     model: String,
     call: CallSite,
+    thinking: ThinkingSupport,
 }
 
 impl GeminiLlm {
@@ -40,6 +41,7 @@ impl GeminiLlm {
                 provider: "gemini".into(),
                 timeout,
             },
+            thinking: ThinkingSupport::default(),
         }
     }
 
@@ -78,6 +80,7 @@ impl LlmProvider for GeminiLlm {
             api_key: &self.api_key,
             model: &self.model,
             call: &self.call,
+            thinking: &self.thinking,
         }
         .generate(system, vec![json!({ "text": user })])
         .await
@@ -127,6 +130,11 @@ mod tests {
         assert_eq!(
             body["systemInstruction"]["parts"][0]["text"],
             "SYSTEM-RULES"
+        );
+        // Thinking models would otherwise spend seconds before the answer.
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "minimal"
         );
         assert_eq!(body["contents"][0]["role"], "user");
         assert_eq!(body["contents"][0]["parts"][0]["text"], "USER-TEXT 你好");

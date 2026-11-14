@@ -80,6 +80,18 @@ impl CallSite {
     /// Sends with the call's timeout (covers connect through the full body) and maps
     /// transport failures and non-2xx statuses to `V2cError`.
     pub async fn send(&self, req: RequestBuilder) -> Result<Response> {
+        match self.send_or_rejected(req).await? {
+            Ok(resp) => Ok(resp),
+            Err(()) => Err(self.error(ProviderErrorKind::BadResponse)),
+        }
+    }
+
+    /// Like [`CallSite::send`], but a `400` that is not a bad key comes back as `Ok(Err(()))`
+    /// so the caller can retry without an optional field the model rejected.
+    async fn send_or_rejected(
+        &self,
+        req: RequestBuilder,
+    ) -> Result<std::result::Result<Response, ()>> {
         let resp = req
             .timeout(self.timeout)
             .send()
@@ -87,15 +99,34 @@ impl CallSite {
             .map_err(|e| self.transport_error(&e))?;
         let status = resp.status();
         if status.is_success() {
-            return Ok(resp);
+            return Ok(Ok(resp));
         }
         let body = resp.text().await.unwrap_or_default();
-        Err(self.error(failure_kind(status, &body)))
+        match failure_kind(status, &body) {
+            ProviderErrorKind::BadResponse if status == StatusCode::BAD_REQUEST => Ok(Err(())),
+            kind => Err(self.error(kind)),
+        }
     }
 
     /// Sends and parses a JSON body.
     pub async fn send_json(&self, req: RequestBuilder) -> Result<serde_json::Value> {
         let resp = self.send(req).await?;
+        self.parse_json(resp).await
+    }
+
+    /// Sends and parses a JSON body; `Ok(None)` for a plain `400` (see
+    /// [`CallSite::send_or_rejected`]).
+    pub async fn send_json_or_rejected(
+        &self,
+        req: RequestBuilder,
+    ) -> Result<Option<serde_json::Value>> {
+        match self.send_or_rejected(req).await? {
+            Ok(resp) => self.parse_json(resp).await.map(Some),
+            Err(()) => Ok(None),
+        }
+    }
+
+    async fn parse_json(&self, resp: Response) -> Result<serde_json::Value> {
         resp.json::<serde_json::Value>()
             .await
             .map_err(|e| self.transport_error(&e))
