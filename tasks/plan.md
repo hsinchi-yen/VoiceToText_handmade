@@ -306,7 +306,7 @@ Android 的設定頁使用同一套流程（第 1～7 步），以 Compose 畫�
 ## 8. Android（apps/android）
 
 - `V2cImeService : InputMethodService`；`onCreateInputView` 回傳 `ComposeView`（必須手動設定 `ViewTreeLifecycleOwner` 與 `SavedStateRegistryOwner`，否則 Compose 會當掉）。
-- 範圍（2026-11-12 你決定；2026-11-13 擴充）：Android 版是語音輸入與中翻英，**加上串接雲端服務**（第 8.3 節）；沒有輸入紀錄、詞庫、潤飾。唯一的 Activity 是設定頁：首次啟動引導（授權麥克風、啟用並切換到 v2c 鍵盤）＋「雲端服務」區塊。
+- 範圍（2026-11-12 你決定；2026-11-13 擴充；2026-11-15 加入潤飾與「各用途由誰處理」）：Android 版是語音輸入、潤飾（選用，預設關，第 8.4 節）與中翻英，**加上串接雲端服務**（第 8.3 節）；沒有輸入紀錄、詞庫。唯一的 Activity 是設定 App，底部兩個分頁（同 Windows）：「設定」＝首次啟動引導（授權麥克風、啟用並切換到 v2c 鍵盤，完成後收成「✓ 已可使用」）、一般（潤飾開關）、各用途由誰處理（第 8.4 節）、鍵盤來源、試用、更多（怎麼用、匯入／匯出）；「服務」＝目前使用中（此刻每個用途實際交給誰，網路改變時更新）、雲端服務。鍵盤的齒輪開到「設定」分頁的「鍵盤來源」。
 - 鍵盤按鍵（2026-11-14 極簡化，與 Windows 0.3.0 視覺一致）：中間大錄音鍵（語音輸入）；左邊中翻英鍵（翻譯圖示＋右上小燈：可用＝金色亮，不可用＝熄燈且整顆變灰）；右欄三顆圖示鍵：退格 ⌫（長按連續刪除）、空白 ␣（點一下輸入一個空白，長按不重複）、換行 ↵（依 `imeOptions` 決定送出或換行），三顆疊起來與錄音鍵同高、每顆觸控高度 ≥ 48 dp；上方是辨識來源標籤（第 8.1 節）與右上齒輪（開 App 並捲到「鍵盤來源」）。不放「切回原輸入法」鍵，改用 Android 16／17 導覽列的切換鍵盤按鈕。
 - 外觀：底色是半透明 v2c 紫＋金的柔光漸層（亮／暗各一組 token，在 `ui/V2cTheme.kt`），底下保留幾乎不透明的底色，確保文字對比。動畫邏輯是桌面 `apps/desktop/ui/overlay/wave.js` 的 Kotlin 移植（`ui/overlay/GoldWave.kt`，單元測試對照桌面測試）；和桌面一樣不理會系統的「移除動畫」設定。逐幀動畫只在錄音、辨識中、完成動畫時執行。
 - 操作風格（2026-11-12 你決定，比照 Typeless 的 Android 語音鍵盤）：
@@ -321,7 +321,7 @@ Android 的設定頁使用同一套流程（第 1～7 步），以 Compose 畫�
   - Android 15 起強制 edge-to-edge，鍵盤要正確處理 insets（手勢列）。
   - 所有原生 `.so` 必須 16 KB 頁面對齊：`cargo-ndk` 用的 NDK 要預設 16 KB 對齊，或加 `-Wl,-z,max-page-size=16384`；sherpa-onnx 預編庫要確認是 16 KB 版本。驗證用 `zipalign -c -P 16 -v 4` 或 Android Studio 的 APK Analyzer。
 - 權限：IME 無法自己請求 `RECORD_AUDIO`，由首次啟動引導 Activity 授權並啟用鍵盤。
-- 輸出：所有辨識來源的結果都經 `v2c-ffi` 的 `to_zh_tw` 轉換 → `currentInputConnection.commitText()`。
+- 輸出：所有辨識來源的結果都經 `v2c-ffi` 的 `to_zh_tw` 轉換 →（語音輸入且潤飾開啟時）潤飾，第 8.4 節 → `currentInputConnection.commitText()`。
 
 ### 8.1 辨識來源與路由（2026-11-12 你決定：系統辨識＋本機模型＋區網遠端融合）
 
@@ -341,14 +341,14 @@ Android 的設定頁使用同一套流程（第 1～7 步），以 Compose 畫�
 | 區網連不到、沒有雲端 | 系統辨識 | 本機模型（已下載時；系統辨識自己錄音，所以要使用者重說） |
 | 系統辨識不可用、本機模型未下載、區網與雲端都不可用 | 鍵盤提示「請安裝或更新 Google 語音服務」（附 Play 商店按鈕）或「下載本機模型」 | — |
 
-- **手動切換**：**點一下或長按**鍵盤左上的辨識來源標籤（顯示目前來源與 ▾，例如「TEA ▾」「系統 ▾」「本機 ▾」），跳出 自動／區網 TEA／區網 Breeze／雲端（設定了才出現）／系統／本機模型。選了自動以外的項目就強制使用該來源，不可用時顯示原因，不靜默改用別的。選擇記在 App 私有的偏好檔，下次開鍵盤沿用。
+- **手動切換**：**點一下或長按**鍵盤左上的辨識來源標籤（顯示目前來源與 ▾，例如「TEA ▾」「系統 ▾」「本機 ▾」），跳出 自動／區網 TEA／區網 Breeze／雲端（設定了才出現）／系統／本機模型。選了自動以外的項目就強制使用該來源，不可用時顯示原因，不靜默改用別的。選擇記在 App 私有的偏好檔（`v2c_source/pick`），下次開鍵盤沿用。2026-11-15 起它和 App「各用途由誰處理」的「語音辨識」下拉選單是**同一個設定**（第 8.4 節）：App 選「雲端：〈服務〉」會同時設定辨識用的雲端服務（`v2c_routes/asr_cloud`，自動模式的雲端那一步也用它），選了的來源也會自動列進鍵盤選單。
 - **選單列出哪些來源**（2026-11-14 你決定）：App 的「鍵盤來源」區塊用勾選框決定選單列出哪些來源（自動、區網 TEA、區網 Breeze、雲端服務〔設定了才出現〕、系統辨識、本機模型），預設全部，存在同一個偏好檔（鍵 `enabled`）。至少留一個；目前選的來源被取消勾選時改用「自動」，「自動」也被取消時改用清單第一個，並存回偏好檔。鍵盤每次開啟時重讀。鍵盤右上的齒輪開 App 並捲到這個區塊。
 - **區網偵測**：對 TN、RD 兩個區網的 TEA 端點各做 `GET /v1/models`，逾時 800 ms（程式內常數），先回應的那個就是目前的區網；結果快取，在 `ConnectivityManager.NetworkCallback` 的網路變更與鍵盤開啟時重測，不在每句話都測。
 - 日誌只記來源、長度、延遲、錯誤碼。
 
 ### 8.2 遠端與網路
 
-- 中翻英：FFI `translate()`（`v2c-core` 的 LLM provider），先用目前區網的 Qwen `:8000`，連不到區網時改用設定的雲端翻譯服務（第 8.3 節）；兩者都沒有時中翻英鍵變灰，點了顯示「需要連上公司網路或設定雲端服務」。潤飾不做。
+- 中翻英：FFI `translate()`（`v2c-core` 的 LLM provider），依「各用途由誰處理」的中翻英設定（第 8.4 節）：自動＝先用目前區網的 Qwen `:8000`，連不到區網時改用中翻英的雲端服務；兩者都沒有時中翻英鍵變灰，點了顯示「需要連上公司網路或設定雲端服務」。指定「區網 Qwen」或某個雲端服務時只用它（雲端在公司網路內也用），不可用時說明原因。潤飾見第 8.4 節。
 - 設定來源：TN／RD 兩個預設組態 `.toml` 原樣打包進 APK assets，由 FFI 讀出：`[[cloud]]` 用 `v2c-core` 現有的 `CloudService` 型別，`[preset] default_keys` 用 `v2c-ffi` 內的小型結構。Android 不套用、不合併、不寫回設定檔，所以不需要把桌面的 `presets.rs` 搬進 `v2c-core`，也不改 `v2c-core` 公開介面。
 - 金鑰：區網用預設組態內建的 TEA／Breeze 預設金鑰，直接從打包的組態檔讀進記憶體。使用者的雲端金鑰見第 8.3 節。
 - 明文 HTTP：`network_security_config` 只對 `10.20.30.23`、`10.88.95.2` 允許 cleartext。
@@ -358,8 +358,8 @@ Android 的設定頁使用同一套流程（第 1～7 步），以 Compose 畫�
 ### 8.3 雲端服務（2026-11-13 你決定：手機也要能用外部模型做語音辨識）
 
 - **服務**：沿用 `v2c-core` 現有 provider（第 6 節）：語音辨識可用 Gemini、OpenAI、自訂 OpenAI 相容端點；中翻英可用 Claude、Gemini、OpenAI、自訂。Claude 不收音訊，所以不出現在辨識選項。模型名稱預填建議值（與桌面 `apps/desktop/ui/cloud-setup/guides.js` 相同），可改。
-- **設定頁**（`SetupActivity` 新增「雲端服務」區塊，Compose；精簡版的第 6.2 節流程）：選服務 → 取得金鑰說明與官方連結 → 貼金鑰（只顯示末 4 碼）→ 模型 → 測試連線（辨識送內建短音檔，翻譯送一句測試文字；顯示結果與延遲，失敗顯示原因：金鑰錯誤、額度不足、網路不通、端點不支援音訊）→ 指定用途（語音辨識／中翻英）。可移除服務。畫面明示「錄音會上傳到該服務，依用量收費」。辨識、翻譯各最多指定一個雲端服務。
-- **金鑰保存**：Android Keystore 產生 AES-GCM 金鑰，加密後的雲端金鑰存在 App 私有目錄；不進 Auto Backup（`dataExtractionRules`／`fullBackupContent` 排除）；日誌與錯誤訊息不含金鑰。服務設定（provider、模型、base_url、用途）存在 App 私有偏好檔，不含金鑰。
+- **設定頁**（`SetupActivity`「服務」分頁的「雲端服務」區塊，Compose；精簡版的第 6.2 節流程）：選服務 → 取得金鑰說明與官方連結 → 貼金鑰（只顯示末 4 碼）→ 模型（語音辨識模型、文字模型）→ 測試連線（辨識送內建短音檔，文字模型送一句測試文字；顯示結果與延遲，失敗顯示原因：金鑰錯誤、額度不足、網路不通、端點不支援音訊）→ 儲存。可移除服務。畫面明示「錄音會上傳到該服務，依用量收費」。每種服務只能設定一個。2026-11-15 起**不在服務上勾用途**（原「用於」勾選框拿掉）：用途在「設定 → 各用途由誰處理」指定（第 8.4 節），卡片收合時的摘要由路由推導（「已設定・用於 語音辨識、中翻英」）；新增一個服務時，還沒有雲端服務的用途自動改用它，並提示一行「已設為 xx 的雲端備援，可在設定 → 各用途由誰處理更改」。
+- **金鑰保存**：Android Keystore 產生 AES-GCM 金鑰，加密後的雲端金鑰存在 App 私有目錄；不進 Auto Backup（`dataExtractionRules`／`fullBackupContent` 排除）；日誌與錯誤訊息不含金鑰。服務設定（provider、模型、base_url）存在 App 私有偏好檔，不含金鑰；各用途用誰存在 `v2c_routes`（第 8.4 節）。
 - **FFI**（T2.7，在 `crates/v2c-ffi`，不改 `v2c-core` 公開介面；若非改不可就停下請你核准）：
   - `set_cloud_services(services, keys)`：把使用者設定轉成 `v2c-core` 的 `CloudService` 並放進同一個服務註冊表（和 `load_lan_services` 並存），金鑰只留在記憶體。
   - `transcribe_pcm`／`translate` 的 `service_id` 也接受雲端服務代號。
@@ -367,6 +367,15 @@ Android 的設定頁使用同一套流程（第 1～7 步），以 Compose 畫�
   - `choose_asr` 增加 `cloud_ready` 與 `pick = Cloud`，涵蓋第 8.1 節新路由表每一列。
 - **網路**：雲端一律 HTTPS、不跟隨轉址（沿用第 6 節）；`network_security_config` 不變。`cloud_ready` 的「有網路」用 `ConnectivityManager` 的 `NET_CAPABILITY_VALIDATED`，不另外探測雲端。
 - **日誌**：只記來源（`cloud:gemini` 等）、長度、延遲、錯誤碼。
+
+### 8.4 潤飾與各用途由誰處理（2026-11-15 你決定）
+
+- **路由**存在 App 私有偏好檔 `v2c_routes`（`RoutePrefs`）：`asr_cloud`（辨識用的雲端服務；辨識的選擇本身仍是 `v2c_source/pick`，和鍵盤標籤共用）；`polish_on`（預設 false）、`polish`（`auto`｜`lan`｜`cloud:<id>`）、`polish_cloud`；`translate`、`translate_cloud`。`*_cloud` 是「自動」時連不到公司網路改用的服務，空＝不改用。
+- **畫面**（「設定」分頁，用詞同 Windows）：語音辨識＝自動（區網 → 雲端 → 手機）／區網 TEA／區網 Breeze／雲端：〈每個可辨識的服務〉／系統辨識／本機模型；潤飾、中翻英＝自動（先用公司區網 Qwen）／區網 Qwen／雲端：〈每個有文字模型的服務〉。選「自動」時下面多一行小字「連不到公司網路時改用：[服務 ▾｜不改用]」（語音辨識是「雲端用：」）。潤飾關閉時該列顯示為灰、仍可選。
+- **解析**（純函式 `RouteLogic.resolve`，單元測試）：自動＝區網 Qwen → `*_cloud`（就緒時）→ 沒有；區網＝只用 Qwen；雲端＝只用該服務。指定的來源不可用時照第 8.1 節規則說明原因、不偷偷改用別的；**潤飾例外**：和桌面一樣退回規則式去贅字（`strip_fillers` → `to_zh_tw`），不擋出字。翻譯鍵燈號依中翻英的解析結果。
+- **潤飾流程**：辨識完 →（潤飾開、語音輸入鍵）FFI `polish(text, service_id)`（`v2c-core` 的潤飾提示詞、空詞庫；逾時同桌面 `scaled_polish_timeout_ms`：3000 ms 起、每超過 60 字多 10 ms、最多 8000 ms；結果已轉繁體）→ 失敗、逾時、空白或沒有可用服務時 FFI `strip_fillers` → `to_zh_tw` → 輸入。在辨識中的同一個背景工作裡做，錄音鍵的金色圓球照常顯示。中翻英不經潤飾。日誌只記長度、毫秒、服務種類、錯誤碼。
+- **遷移**：新版第一次啟動（鍵盤或 App 先開都可）時，由舊版每個服務的 `uses` 推出 `asr_cloud`／`translate_cloud`，`translate` 設自動，`polish_on` 關、`polish_cloud` 先設成中翻英那個服務（打開潤飾後才用到）——行為不變。之後 `uses` 不再編輯；送進 FFI 的 `uses` 是服務能做的全部用途（`ASR` 有辨識模型時、`TRANSLATE`／`POLISH` 有文字模型時），由路由決定實際用誰。移除服務時，指到它的路由改回「自動」或「不改用」。
+- **FFI**（`crates/v2c-ffi`，不改 `v2c-core` 公開介面）：新增 `polish(text, service_id)`、`strip_fillers(text)`、`CloudUse::Polish`（`test_connection` 也接受）；`export_config_file` 多一個 `polish_id`；`ConfigFilePreview` 多 `polish_service`。
 
 ---
 
@@ -703,10 +712,10 @@ words = ["Breeze-ASR", "台積電", "v2c"]
   - `export(cfg: &Config, vocab: Option<&Vocab>, has_key: &dyn Fn(&str) -> bool, from: &str) -> Exported`（`Exported { text, skipped, route_reset }`：驗證不過的服務略過、route 指向不可用的服務改寫 `local`，保證匯出檔一定能被 `parse` 接受；2026-11-13 審查後）。錯誤碼沿用桌面 `presets.rs` 既有名稱（`invalid_base_url`、`invalid_name`、`invalid_key`、`preset_*`）。
   - `default_keys` 的值用不印內容的型別（同 `presets.rs` 的 `DefaultKeys`）。
 - **桌面（Windows＋Linux 同一份 Tauri 程式）**：`commands/presets.rs` 的驗證與套用（金鑰選擇順序、主機改變刪金鑰、`CONFIG_LOCK` 原子寫入、失敗還原金鑰、`v2c:config-changed`）改成以 `portable` 為基礎；新增指令 `config_export(path)`、`config_import_preview(path)`、`config_import_apply(path, keys)`。設定頁底部（「重新執行初次設定」上方）加「匯出設定／匯入設定」；匯入沿用 `PresetDialog` 的預覽與貼金鑰畫面；首頁「從檔案載入預設組態」改走同一條路。檔案對話框用 Tauri dialog plugin（【實作前確認】Linux 上的 portal 行為）。
-- **Android**：FFI 新增 `parse_config_file(text, current, stored_keys) -> ConfigFilePreview`（錯誤以 `error_code`／`error_line` 欄位回傳，不丟例外）與 `export_config_file(services, asr_id, translate_id, stored_keys) -> ConfigFileExport { text, skipped }`（變更 FFI 介面 → 🧑 核准；2026-11-13 實作後定案，見 `crates/v2c-ffi/ANDROID.md` 第 5.2 節）。手機另外略過「官方服務帶自訂 `base_url`」（手機畫面看不到也改不了）、不採用 `default_keys`、匯出時不寫值為 `local` 的 route 行與 `polish`／`cloud_fallback_to_local`（避免在桌面匯入時把桌面設定重設成 local）；同種服務多個時保留 `route.asr` 指到的、其次 `route.translate`、再其次第一個。設定頁「雲端服務」區塊加「匯入／匯出」，用 SAF（`ACTION_OPEN_DOCUMENT`／`ACTION_CREATE_DOCUMENT`，不需要儲存權限）。手機只套用手機用得到的部分：
+- **Android**：FFI 新增 `parse_config_file(text, current, stored_keys) -> ConfigFilePreview`（錯誤以 `error_code`／`error_line` 欄位回傳，不丟例外）與 `export_config_file(services, asr_id, translate_id, polish_id, stored_keys) -> ConfigFileExport { text, skipped }`（變更 FFI 介面 → 🧑 核准；2026-11-13 實作後定案，2026-11-15 加 `polish_id` 與 `ConfigFilePreview.polish_service`，見 `crates/v2c-ffi/ANDROID.md` 第 5.2 節）。手機另外略過「官方服務帶自訂 `base_url`」（手機畫面看不到也改不了）、不採用 `default_keys`、匯出時不寫值為 `local` 的 route 行與 `cloud_fallback_to_local`（避免在桌面匯入時把桌面設定重設成 local）；同種服務多個時保留 `route.asr` 指到的、其次 `route.translate`、再其次 `route.polish`、再其次第一個。「設定」分頁的「更多」裡有「匯入／匯出」，用 SAF（`ACTION_OPEN_DOCUMENT`／`ACTION_CREATE_DOCUMENT`，不需要儲存權限）。手機只套用手機用得到的部分：
   - 匯入官方服務（gemini／open_ai／claude）與 HTTPS 的 `open_ai_compat`；id 與內建 TN／RD 區網服務相同的跳過（標示「已內建」）；其他 HTTP 端點跳過並註明原因（手機雲端服務只允許 HTTPS，見第 8.3 節）。
-  - `route.asr` → 該服務加上「語音辨識」用途；`route.translate` → 加上「中翻英」用途（各最多一個，第 8.3 節）；`route.polish`、`[vocabulary]` 忽略（手機沒有潤飾與詞庫），預覽列出。
-  - 匯出只含手機上設定的雲端服務與用途，沒有 `[vocabulary]`。
+  - 2026-11-15 起：`route.asr`／`route.polish`／`route.translate` 指到檔內（手機收得下）的服務時，該服務成為那個用途的雲端服務（`asr_cloud`／`polish_cloud`／`translate_cloud`，第 8.4 節）；手機那個用途原本是「自動」或「區網 Qwen」就維持，原本指定某個雲端服務就改成檔案的這個。指到 `local` 不動；指到被略過的服務列在預覽的「已忽略」。新增的服務也會補上還沒有雲端服務的用途。潤飾開關不在檔案裡，不會被打開。`[vocabulary]` 忽略（手機沒有詞庫），預覽列出。
+  - 匯出只含手機上設定的雲端服務與各用途的雲端服務（`route.asr`／`route.polish`／`route.translate`；「區網 Qwen」或沒有雲端服務的用途不寫），沒有 `[vocabulary]`。
 - 跨平台測試：同一組 fixture（`tests/fixtures/config/*.toml`，入版控、不含真實金鑰）在 core 單元測試、桌面指令測試、FFI 測試都跑一次；`docs/examples/v2c-config.example.toml` 也必須能被 `parse` 接受（文件與程式不會脫節）。
 
 ### 14.4 依賴
