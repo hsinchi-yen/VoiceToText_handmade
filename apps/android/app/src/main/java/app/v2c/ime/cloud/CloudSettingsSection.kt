@@ -307,7 +307,11 @@ private fun ProviderEditor(
         if (kind == CloudKind.CUSTOM) {
             OutlinedTextField(
                 value = baseUrl,
-                onValueChange = { baseUrl = it },
+                onValueChange = {
+                    baseUrl = it
+                    // Another endpoint has another list.
+                    choices = null
+                },
                 label = { Text(stringResource(R.string.cloud_base_url_label)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -316,7 +320,11 @@ private fun ProviderEditor(
         // Step: paste the key (masked; only the last four characters of a saved key are shown).
         OutlinedTextField(
             value = key,
-            onValueChange = { key = it },
+            onValueChange = {
+                key = it
+                // A different key may see different models; test again to refresh the list.
+                choices = null
+            },
             label = { Text(stringResource(R.string.cloud_key_label)) },
             placeholder = {
                 Text(
@@ -402,7 +410,7 @@ private fun ProviderEditor(
                         scope.launch {
                             val test = onTest(d, typed)
                             results = test.results
-                            test.models?.let { choices = it }
+                            choices = test.models
                             testing = false
                         }
                     }
