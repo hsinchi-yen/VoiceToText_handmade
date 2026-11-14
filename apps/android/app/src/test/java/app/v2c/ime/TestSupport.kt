@@ -31,6 +31,9 @@ class FakeFfi : V2cFfi {
     val translateCalls = CopyOnWriteArrayList<Pair<String, String>>() // (text, service id)
     var transcribe: (ByteArray, String) -> String = { _, _ -> "raw" }
     var translateImpl: (String, String) -> String = { t, _ -> "en:$t" }
+    val polishCalls = CopyOnWriteArrayList<Pair<String, String>>() // (text, service id)
+    var polishImpl: (String, String) -> String = { t, _ -> "polished:$t" }
+    var stripImpl: (String) -> String = { t -> t.replace("嗯，", "") }
     var zhTwFails = false
 
     override fun loadLanServices(tnToml: String, rdToml: String) = listOf(
@@ -70,11 +73,12 @@ class FakeFfi : V2cFfi {
         services: List<CloudServiceConfig>,
         asrId: String?,
         translateId: String?,
+        polishId: String?,
         storedKeys: List<String>,
     ): ConfigFileExport {
-        exportCalls += listOf(services, asrId, translateId, storedKeys)
+        exportCalls += listOf(services, asrId, translateId, polishId, storedKeys)
         val body = services.joinToString("\n") { "id=${it.id} model=${it.model}" }
-        return ConfigFileExport("asr=$asrId translate=$translateId keys=$storedKeys\n$body", emptyList())
+        return ConfigFileExport("asr=$asrId translate=$translateId polish=$polishId keys=$storedKeys\n$body", emptyList())
     }
 
     /** Mirrors the routing table of plan section 8.1 (cloud column included). */
@@ -127,6 +131,13 @@ class FakeFfi : V2cFfi {
         translateCalls += text to serviceId
         return translateImpl(text, serviceId)
     }
+
+    override fun polish(text: String, serviceId: String): String {
+        polishCalls += text to serviceId
+        return polishImpl(text, serviceId)
+    }
+
+    override fun stripFillers(text: String): String = stripImpl(text)
 
     override fun toZhTw(text: String): String {
         if (zhTwFails) throw V2cFfiException(FfiErrorCode.INTERNAL)
@@ -217,17 +228,35 @@ class FakeCipher(var broken: Boolean = false, var throwing: Boolean = false) : a
     }
 }
 
-/** Test double for the cloud state the router, translator and UI read. */
+/**
+ * Test double for the cloud state the router, translator and UI read. [translateId] and [llmIds]
+ * are the configured services with a text model.
+ */
 class FakeCloud(
     var asrId: String? = null,
     var translateId: String? = null,
     var network: Boolean = true,
     var label: String? = "Gemini",
+    var llmIds: Set<String> = emptySet(),
 ) : app.v2c.ime.cloud.CloudRouting {
     override val asrConfigured: Boolean get() = asrId != null
     override fun asrReady() = asrId != null && network
     override fun asrServiceId() = asrId
     override fun asrLabel() = label
-    override fun translateReady() = translateId != null && network
-    override fun translateServiceId() = translateId
+    override fun llmReady(id: String) = network && (id == translateId || id in llmIds)
+    override fun label(id: String): String? = when (id) {
+        "cloud-gemini" -> "Gemini"
+        "cloud-claude" -> "Claude"
+        "cloud-openai" -> "OpenAI"
+        else -> null
+    }
 }
+
+/** Text routes over a detector at [lan] and [cloud]. */
+fun llmRouter(
+    lan: LanSite,
+    cloud: app.v2c.ime.cloud.CloudRouting = FakeCloud(),
+    routes: app.v2c.ime.route.RoutePrefs = app.v2c.ime.route.InMemoryRoutePrefs(),
+    ffi: V2cFfi = FakeFfi(),
+): app.v2c.ime.route.LlmRouter =
+    app.v2c.ime.route.LlmRouter(routes, detectorAt(lan, ffi), loadedCatalog(ffi), cloud)

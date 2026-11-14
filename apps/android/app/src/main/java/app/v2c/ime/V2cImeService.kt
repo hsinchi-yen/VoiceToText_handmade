@@ -26,6 +26,11 @@ import app.v2c.ime.net.LanCatalog
 import app.v2c.ime.net.LanDetector
 import app.v2c.ime.net.NetworkWatcher
 import app.v2c.ime.recorder.AudioRecordPcmRecorder
+import app.v2c.ime.route.LlmRouter
+import app.v2c.ime.route.Polisher
+import app.v2c.ime.route.RouteLogic
+import app.v2c.ime.route.RoutePrefs
+import app.v2c.ime.route.SharedPrefsRoutePrefs
 import app.v2c.ime.translate.Translator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +72,8 @@ class V2cImeService :
     private lateinit var localAsr: SherpaLocalAsr
     private lateinit var networkWatcher: NetworkWatcher
     private lateinit var cloud: CloudRuntime
+    private lateinit var cloudRepo: CloudRepository
+    private lateinit var routes: RoutePrefs
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val probeExecutor = Executors.newCachedThreadPool { r ->
         Thread(r, "v2c-lan-probe").apply { isDaemon = true }
@@ -165,16 +172,19 @@ class V2cImeService :
                 }
             },
         )
-        cloud = CloudRuntime(CloudRepository.create(this), ffi, ConnectivityNetworkValidity(this), log)
+        routes = SharedPrefsRoutePrefs(this)
+        cloudRepo = CloudRepository.create(this)
+        cloud = CloudRuntime(cloudRepo, ffi, ConnectivityNetworkValidity(this), log, routes)
         val router = RecognitionRouter(ffi, detector, prefs, localAsr, log, cloud = cloud)
-        val translator = Translator(ffi, detector, catalog, log, cloud = cloud)
+        val llm = LlmRouter(routes, detector, catalog, cloud)
+        val translator = Translator(ffi, llm, log)
         session = VoiceSession(
             context = this,
             scope = scope,
             router = router,
             recorder = AudioRecordPcmRecorder(this),
             translator = translator,
-            cloud = cloud,
+            polisher = Polisher(ffi, routes, llm, log),
             onPlanChanged = { source.refresh() },
         ) { text -> currentInputConnection?.commitText(text, 1) }
         source = SourceController(router, prefs, downloader, { SpeechRecognizer.isRecognitionAvailable(this) }, cloud)
@@ -221,6 +231,8 @@ class V2cImeService :
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
+                    // First start of this version: routes from the older per-service uses.
+                    if (RouteLogic.ensureMigrated(routes, cloudRepo)) Log.i(LOG_TAG, "routes migrated")
                     cloud.reload()
                 } catch (e: Exception) {
                     Log.w(LOG_TAG, "cloud reload failed type=${e.javaClass.simpleName}")

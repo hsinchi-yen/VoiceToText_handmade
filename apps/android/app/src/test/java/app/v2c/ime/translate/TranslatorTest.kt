@@ -8,12 +8,11 @@ import app.v2c.ime.asr.Finished
 import app.v2c.ime.asr.RecognizeResult
 import app.v2c.ime.asr.RouteFailure
 import app.v2c.ime.asr.VoiceMode
-import app.v2c.ime.detectorAt
 import app.v2c.ime.ffi.AsrSource
 import app.v2c.ime.ffi.FfiErrorCode
 import app.v2c.ime.ffi.LanSite
 import app.v2c.ime.ffi.V2cFfiException
-import app.v2c.ime.loadedCatalog
+import app.v2c.ime.llmRouter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,14 +22,13 @@ class TranslatorTest {
     private val ffi = FakeFfi()
     private val log = ListLog()
 
-    private fun translator(lan: LanSite) = Translator(ffi, detectorAt(lan, ffi), loadedCatalog(ffi), log)
+    private fun translator(lan: LanSite) = Translator(ffi, llmRouter(lan, ffi = ffi), log)
 
     @Test
     fun keyIsEnabledOnlyOnACompanyLan() {
         assertTrue(translator(LanSite.TN).keyState().enabled)
         assertTrue(translator(LanSite.RD).keyState().enabled)
         assertFalse(translator(LanSite.UNREACHABLE).keyState().enabled)
-        assertFalse(TranslateKeyState.of(LanSite.UNREACHABLE).enabled)
     }
 
     @Test

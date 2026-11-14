@@ -37,6 +37,7 @@ import app.v2c.ime.ffi.CloudUse
 import app.v2c.ime.ffi.ImportStatus
 import app.v2c.ime.ffi.V2cFfi
 import app.v2c.ime.ffi.V2cFfiException
+import app.v2c.ime.route.RoutePrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,6 +62,7 @@ private sealed interface ImportDialog {
 @Composable
 fun ConfigFileControls(
     repo: CloudRepository,
+    routes: RoutePrefs,
     ffi: V2cFfi,
     onApplied: () -> Unit,
     onChanged: () -> Unit,
@@ -82,7 +84,7 @@ fun ConfigFileControls(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val result = withContext(Dispatchers.IO) { writeExport(context, ffi, repo, uri) }
+                val result = withContext(Dispatchers.IO) { writeExport(context, ffi, repo, routes, uri) }
                 note = when {
                     result == null -> R.string.cfg_export_failed to emptyList()
                     result.second > 0 -> R.string.cfg_export_done_skipped to listOf(result.first, result.second)
@@ -119,13 +121,14 @@ fun ConfigFileControls(
         is ImportDialog.Preview -> PreviewDialog(
             preview = d.preview,
             repo = repo,
+            routes = routes,
             onDismiss = { dialog = null },
             onApply = { keys ->
                 dialog = null
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         val started = System.nanoTime()
-                        val r = ConfigFileIo.apply(repo, d.preview, keys)
+                        val r = ConfigFileIo.apply(repo, routes, d.preview, keys)
                         onApplied()
                         Log.i(TAG, "config applied saved=${r.saved} failed=${r.failed.size} ms=${(System.nanoTime() - started) / 1_000_000}")
                         r
@@ -171,10 +174,16 @@ private fun loadPreview(context: Context, ffi: V2cFfi, repo: CloudRepository, ur
 }
 
 /** Writes the export; returns (services written, services left out) or null on failure. */
-private fun writeExport(context: Context, ffi: V2cFfi, repo: CloudRepository, uri: Uri): Pair<Int, Int>? {
+private fun writeExport(
+    context: Context,
+    ffi: V2cFfi,
+    repo: CloudRepository,
+    routes: RoutePrefs,
+    uri: Uri,
+): Pair<Int, Int>? {
     val started = System.nanoTime()
     return try {
-        val export = ConfigFileIo.export(ffi, repo)
+        val export = ConfigFileIo.export(ffi, repo, routes)
         val out = try {
             context.contentResolver.openOutputStream(uri, "wt")
         } catch (_: Exception) {
@@ -196,12 +205,13 @@ private fun writeExport(context: Context, ffi: V2cFfi, repo: CloudRepository, ur
 private fun PreviewDialog(
     preview: ConfigFilePreview,
     repo: CloudRepository,
+    routes: RoutePrefs,
     onDismiss: () -> Unit,
     onApply: (Map<String, String>) -> Unit,
 ) {
     // Plain `remember`: typed keys must never reach the saved instance state.
     val keys = remember(preview) { mutableStateMapOf<String, String>() }
-    val changes = remember(preview) { ConfigFileIo.hasChanges(repo, preview) }
+    val changes = remember(preview) { ConfigFileIo.hasChanges(repo, routes, preview) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(preview.title ?: stringResource(R.string.cfg_preview_title)) },
@@ -220,6 +230,7 @@ private fun PreviewDialog(
                     val kind = CloudKind.entries.first { it.serviceId == s.config.id }
                     val uses = listOfNotNull(
                         if (CloudUse.ASR in s.config.uses) stringResource(R.string.cloud_use_asr) else null,
+                        if (CloudUse.POLISH in s.config.uses) stringResource(R.string.cloud_use_polish) else null,
                         if (CloudUse.TRANSLATE in s.config.uses) stringResource(R.string.cloud_use_translate) else null,
                     ).joinToString("、")
                     val status = stringResource(

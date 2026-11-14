@@ -1,9 +1,10 @@
 package app.v2c.ime.cloud
 
 import app.v2c.ime.asr.EventLog
-import app.v2c.ime.ffi.CloudUse
 import app.v2c.ime.ffi.V2cFfi
 import app.v2c.ime.ffi.V2cFfiException
+import app.v2c.ime.route.InMemoryRoutePrefs
+import app.v2c.ime.route.RoutePrefs
 
 /** True when the default network has `NET_CAPABILITY_VALIDATED` (plan section 8.3). */
 fun interface NetworkValidity {
@@ -11,11 +12,11 @@ fun interface NetworkValidity {
 }
 
 /**
- * What the recognition router, the translator and the keyboard UI ask about the cloud services.
+ * What the recognition router, the text routes and the keyboard UI ask about the cloud services.
  * [None] is used when nothing is configured, which keeps today's behaviour unchanged.
  */
 interface CloudRouting {
-    /** A recognition service is set up (drives the "cloud" entry in the source menu). */
+    /** The recognition cloud service (routes) is set up: the keyboard menu lists "cloud". */
     val asrConfigured: Boolean
 
     /** Recognition is configured, its key is readable and the network is validated. */
@@ -27,31 +28,34 @@ interface CloudRouting {
     /** Chip text, e.g. "Gemini"; null when none is configured. */
     fun asrLabel(): String?
 
-    /** Translation is configured, its key is readable and the network is validated. */
-    fun translateReady(): Boolean
+    /** Cloud service [id] has a text model, is loaded, its key is readable and the network is validated. */
+    fun llmReady(id: String): Boolean
 
-    fun translateServiceId(): String?
+    /** Display name of a configured service ("Claude"), null when [id] is not configured. */
+    fun label(id: String): String?
 
     object None : CloudRouting {
         override val asrConfigured = false
         override fun asrReady() = false
         override fun asrServiceId(): String? = null
         override fun asrLabel(): String? = null
-        override fun translateReady() = false
-        override fun translateServiceId(): String? = null
+        override fun llmReady(id: String) = false
+        override fun label(id: String): String? = null
     }
 }
 
 /**
  * Production [CloudRouting]: reads [CloudRepository], hands the services and keys to the FFI in
- * [reload], and answers readiness from the loaded snapshot plus the live network state.
- * [reload] blocks (Keystore, FFI); call it on Dispatchers.IO. Logs provider names only.
+ * [reload], and answers readiness from the loaded snapshot plus the live network state. Which
+ * service does recognition comes from [routes] (read live). [reload] blocks (Keystore, FFI);
+ * call it on Dispatchers.IO. Logs provider names only.
  */
 class CloudRuntime(
     private val repository: CloudRepository,
     private val ffi: V2cFfi,
     private val network: NetworkValidity,
     private val log: EventLog = EventLog { },
+    private val routes: RoutePrefs = InMemoryRoutePrefs(),
 ) : CloudRouting {
 
     @Volatile private var snapshot: CloudSnapshot = CloudSnapshot.EMPTY
@@ -89,24 +93,28 @@ class CloudRuntime(
             false
         }
         log.log(
-            "cloud load services=${snap.services.size} asr=${snap.serviceFor(CloudUse.ASR)?.kind?.label} " +
-                "translate=${snap.serviceFor(CloudUse.TRANSLATE)?.kind?.label} loaded=$loaded",
+            "cloud load services=${snap.services.size} " +
+                "kinds=${snap.services.joinToString(",") { it.kind.label }} loaded=$loaded",
         )
         return loaded
     }
 
-    override val asrConfigured: Boolean get() = snapshot.serviceFor(CloudUse.ASR) != null
+    /** The recognition service named by the routes, when it is configured and can recognise. */
+    private fun asrService(): CloudServiceSettings? =
+        routes.asrCloud?.let { snapshot.service(it) }?.takeIf { it.hasAsr }
 
-    override fun asrReady(): Boolean = ready(CloudUse.ASR)
+    override val asrConfigured: Boolean get() = asrService() != null
 
-    override fun asrServiceId(): String? = snapshot.serviceFor(CloudUse.ASR)?.id
+    override fun asrReady(): Boolean = asrService()?.let { usable(it) } == true
 
-    override fun asrLabel(): String? = snapshot.serviceFor(CloudUse.ASR)?.kind?.label
+    override fun asrServiceId(): String? = asrService()?.id
 
-    override fun translateReady(): Boolean = ready(CloudUse.TRANSLATE)
+    override fun asrLabel(): String? = asrService()?.kind?.label
 
-    override fun translateServiceId(): String? = snapshot.serviceFor(CloudUse.TRANSLATE)?.id
+    override fun llmReady(id: String): Boolean = snapshot.service(id)?.takeIf { it.hasLlm }?.let { usable(it) } == true
 
-    private fun ready(use: CloudUse): Boolean =
-        loaded && snapshot.readyServiceFor(use) != null && network.isValidated()
+    override fun label(id: String): String? = snapshot.service(id)?.kind?.label
+
+    private fun usable(service: CloudServiceSettings): Boolean =
+        loaded && snapshot.keyReadable(service) && network.isValidated()
 }

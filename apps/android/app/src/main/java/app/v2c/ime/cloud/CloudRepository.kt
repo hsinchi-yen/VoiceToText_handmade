@@ -12,21 +12,18 @@ class CloudSnapshot(
     val services: List<CloudServiceSettings>,
     private val keys: Map<String, String>,
 ) {
-    /** Services that can be handed to the FFI (at least one use). */
-    fun configs(): List<CloudServiceConfig> = services.filter { it.uses.isNotEmpty() }.map { it.toConfig() }
+    /** Services that can be handed to the FFI (at least one capability). */
+    fun configs(): List<CloudServiceConfig> =
+        services.filter { it.capabilities().isNotEmpty() }.map { it.toConfig() }
 
     /** id to key, for [app.v2c.ime.ffi.V2cFfi.setCloudServices]. Do not log. */
     fun keysForFfi(): Map<String, String> = keys
 
-    fun serviceFor(use: CloudUse): CloudServiceSettings? = services.firstOrNull { use in it.uses }
+    fun service(id: String): CloudServiceSettings? = services.firstOrNull { it.id == id }
 
     /** True when the service has a readable key, or its provider does not need one. */
     fun keyReadable(service: CloudServiceSettings): Boolean =
         !service.kind.keyRequired || keys.containsKey(service.id)
-
-    /** The service for [use] when its key is readable. */
-    fun readyServiceFor(use: CloudUse): CloudServiceSettings? =
-        serviceFor(use)?.takeIf { keyReadable(it) }
 
     override fun toString(): String = "CloudSnapshot(services=${services.size})"
 
@@ -37,8 +34,9 @@ class CloudSnapshot(
 
 /**
  * Cloud service settings in the app-private preferences plus the encrypted keys in [vault].
- * Settings never contain keys. At most one service is used for recognition and at most one for
- * translation; saving a service that takes a use removes it from the others.
+ * Settings never contain keys. One service per provider; which purpose uses which service is
+ * stored in the routes ([app.v2c.ime.route.RoutePrefs]). The per-service `uses` of older versions
+ * is only read once, by the route migration ([legacyUses]).
  */
 class CloudRepository(
     private val store: KeyValueStore,
@@ -55,19 +53,23 @@ class CloudRepository(
 
     /**
      * Stores [settings] and, when [apiKey] is not blank, its key (blank keeps the existing key).
-     * Uses are normalized with [CloudSetupLogic.normalizeUses] and taken away from other services.
      * Returns false when the key could not be encrypted (settings are then left unchanged).
      */
     fun save(settings: CloudServiceSettings, apiKey: String?): Boolean {
-        val clean = settings.copy(uses = CloudSetupLogic.normalizeUses(settings.kind, settings.uses))
-        if (!apiKey.isNullOrBlank() && !vault.put(clean.id, apiKey)) return false
-        val others = services().filter { it.kind != clean.kind }.map { other ->
-            other.copy(uses = other.uses - clean.uses)
-        }
-        (others + clean).forEach { write(it) }
-        store.put(KEY_KINDS, (others + clean).joinToString(",") { it.kind.name })
+        if (!apiKey.isNullOrBlank() && !vault.put(settings.id, apiKey)) return false
+        // An update keeps the service's place; a new one goes last.
+        val kinds = services().map { it.kind }.let { if (settings.kind in it) it else it + settings.kind }
+        write(settings)
+        store.put(KEY_KINDS, kinds.joinToString(",") { it.name })
         return true
     }
+
+    /** What an older version stored as the service's uses (read once by the route migration). */
+    fun legacyUses(kind: CloudKind): Set<CloudUse> =
+        (store.get("${kind.name}.$F_USES") ?: "")
+            .split(',')
+            .mapNotNull { n -> CloudUse.entries.firstOrNull { it.name == n } }
+            .toSet()
 
     /** Removes the service and its key. */
     fun remove(kind: CloudKind) {
@@ -92,25 +94,17 @@ class CloudRepository(
         return CloudSnapshot(list, keys)
     }
 
-    private fun read(kind: CloudKind): CloudServiceSettings {
-        val uses = (store.get("${kind.name}.$F_USES") ?: "")
-            .split(',')
-            .mapNotNull { n -> CloudUse.entries.firstOrNull { it.name == n } }
-            .toSet()
-        return CloudServiceSettings(
-            kind = kind,
-            model = store.get("${kind.name}.$F_MODEL") ?: kind.suggestedModel,
-            asrModel = store.get("${kind.name}.$F_ASR_MODEL") ?: kind.suggestedAsrModel,
-            baseUrl = store.get("${kind.name}.$F_BASE_URL") ?: "",
-            uses = CloudSetupLogic.normalizeUses(kind, uses),
-        )
-    }
+    private fun read(kind: CloudKind): CloudServiceSettings = CloudServiceSettings(
+        kind = kind,
+        model = store.get("${kind.name}.$F_MODEL") ?: kind.suggestedModel,
+        asrModel = store.get("${kind.name}.$F_ASR_MODEL") ?: kind.suggestedAsrModel,
+        baseUrl = store.get("${kind.name}.$F_BASE_URL") ?: "",
+    )
 
     private fun write(s: CloudServiceSettings) {
         store.put("${s.kind.name}.$F_MODEL", s.model)
         store.put("${s.kind.name}.$F_ASR_MODEL", s.asrModel)
         store.put("${s.kind.name}.$F_BASE_URL", s.baseUrl)
-        store.put("${s.kind.name}.$F_USES", s.uses.joinToString(",") { it.name })
     }
 
     companion object {

@@ -8,6 +8,8 @@ import app.v2c.ime.ffi.CloudUse
 import app.v2c.ime.ffi.ConfigFilePreview
 import app.v2c.ime.ffi.ImportStatus
 import app.v2c.ime.ffi.ImportedService
+import app.v2c.ime.route.InMemoryRoutePrefs
+import app.v2c.ime.route.LlmRoute
 import java.io.ByteArrayInputStream
 import java.util.Calendar
 import java.util.GregorianCalendar
@@ -21,6 +23,7 @@ class ConfigFileIoTest {
     private val settings = InMemoryKeyValueStore()
     private val keys = InMemoryKeyValueStore()
     private val repo = CloudRepository(settings, CloudKeyVault(keys, FakeCipher()))
+    private val routes = InMemoryRoutePrefs()
 
     private fun imported(
         kind: CloudKind,
@@ -45,57 +48,99 @@ class ConfigFileIoTest {
         dropOldKey = dropOldKey,
     )
 
-    private fun preview(vararg s: ImportedService) =
-        ConfigFilePreview(null, null, null, null, s.toList(), emptyList(), null, null, emptyList())
+    private fun preview(
+        vararg s: ImportedService,
+        asr: String? = null,
+        translate: String? = null,
+        polish: String? = null,
+    ) = ConfigFilePreview(null, null, null, null, s.toList(), emptyList(), asr, translate, emptyList(), polish)
 
-    private fun saved(kind: CloudKind, vararg uses: CloudUse, key: String? = null) {
-        repo.save(CloudServiceSettings.suggested(kind).copy(uses = uses.toSet()), key)
+    private fun saved(kind: CloudKind, key: String? = null) {
+        repo.save(CloudServiceSettings.suggested(kind), key)
     }
 
     @Test
-    fun newServicesAreAddedWithTheirUsesAndTypedKeys() {
+    fun newServicesAreAddedWithTheirRoutesAndTypedKeys() {
         val p = preview(
             imported(CloudKind.GEMINI, ImportStatus.ADDED, listOf(CloudUse.ASR)),
-            imported(CloudKind.CLAUDE, ImportStatus.ADDED, listOf(CloudUse.TRANSLATE)),
+            imported(CloudKind.CLAUDE, ImportStatus.ADDED, listOf(CloudUse.TRANSLATE, CloudUse.POLISH)),
+            asr = "cloud-gemini",
+            translate = "cloud-claude",
+            polish = "cloud-claude",
         )
-        val r = ConfigFileIo.apply(repo, p, mapOf("cloud-gemini" to " AIzaTYPED1234 "))
+        val r = ConfigFileIo.apply(repo, routes, p, mapOf("cloud-gemini" to " AIzaTYPED1234 "))
         assertEquals(ApplyResult(2, emptyList()), r)
-        assertEquals(setOf(CloudUse.ASR), repo.service(CloudKind.GEMINI)!!.uses)
-        assertEquals(setOf(CloudUse.TRANSLATE), repo.service(CloudKind.CLAUDE)!!.uses)
+        assertEquals("cloud-gemini", routes.asrCloud)
+        assertEquals("cloud-claude", routes.translateCloud)
+        assertEquals("cloud-claude", routes.polishCloud)
         assertEquals("1234", repo.lastFour(CloudKind.GEMINI))
         assertFalse("no key was typed for Claude", repo.hasKey(CloudKind.CLAUDE))
     }
 
     @Test
-    fun aUseTakenByTheFileMovesAwayFromTheOldService() {
-        saved(CloudKind.OPENAI, CloudUse.ASR, CloudUse.TRANSLATE, key = "OLD-OPENAI-0001")
-        ConfigFileIo.apply(repo, preview(imported(CloudKind.GEMINI, ImportStatus.ADDED, listOf(CloudUse.ASR))), emptyMap())
-        assertEquals(setOf(CloudUse.TRANSLATE), repo.service(CloudKind.OPENAI)!!.uses)
-        assertEquals(setOf(CloudUse.ASR), repo.service(CloudKind.GEMINI)!!.uses)
+    fun theFileRouteReplacesTheCloudServiceButKeepsAutoAndLan() {
+        saved(CloudKind.OPENAI, key = "OLD-OPENAI-0001")
+        routes.asrCloud = "cloud-openai"
+        routes.translate = LlmRoute.Lan
+        routes.translateCloud = "cloud-openai"
+        routes.polish = LlmRoute.Cloud("cloud-openai")
+        val p = preview(
+            imported(CloudKind.GEMINI, ImportStatus.ADDED),
+            asr = "cloud-gemini",
+            translate = "cloud-gemini",
+            polish = "cloud-gemini",
+        )
+        ConfigFileIo.apply(repo, routes, p, emptyMap())
+        assertEquals("cloud-gemini", routes.asrCloud)
+        assertEquals(LlmRoute.Lan, routes.translate) // the mode stays
+        assertEquals("cloud-gemini", routes.translateCloud)
+        assertEquals(LlmRoute.Cloud("cloud-gemini"), routes.polish) // a forced cloud follows the file
         assertEquals("0001", repo.lastFour(CloudKind.OPENAI))
     }
 
     @Test
-    fun existingUsesStayWhenTheFileSaysNothingAboutThem() {
-        saved(CloudKind.GEMINI, CloudUse.ASR, CloudUse.TRANSLATE, key = "KEY-GEM-7777")
-        val p = preview(imported(CloudKind.GEMINI, ImportStatus.UPDATED, emptyList(), model = "gemini-other", needsKey = false))
-        ConfigFileIo.apply(repo, p, emptyMap())
-        val s = repo.service(CloudKind.GEMINI)!!
-        assertEquals("gemini-other", s.model)
-        assertEquals(setOf(CloudUse.ASR, CloudUse.TRANSLATE), s.uses)
+    fun aRouteToAServiceThatCouldNotBeSavedIsNotApplied() {
+        val broken = CloudRepository(
+            InMemoryKeyValueStore(),
+            CloudKeyVault(InMemoryKeyValueStore(), FakeCipher(throwing = true)),
+        )
+        val p = preview(imported(CloudKind.GEMINI, ImportStatus.ADDED), asr = "cloud-gemini")
+        val r = ConfigFileIo.apply(broken, routes, p, mapOf("cloud-gemini" to "KEY"))
+        assertEquals(ApplyResult(0, listOf(CloudKind.GEMINI)), r)
+        assertTrue(broken.services().isEmpty())
+        assertNull(routes.asrCloud)
+    }
+
+    @Test
+    fun aNewServiceAlsoFillsPurposesWithoutACloudService() {
+        routes.asrCloud = "cloud-openai"
+        saved(CloudKind.OPENAI, key = "k")
+        ConfigFileIo.apply(repo, routes, preview(imported(CloudKind.CLAUDE, ImportStatus.ADDED)), emptyMap())
+        assertEquals("cloud-openai", routes.asrCloud)
+        assertEquals("cloud-claude", routes.translateCloud)
+        assertEquals("cloud-claude", routes.polishCloud)
+    }
+
+    @Test
+    fun existingRoutesStayWhenTheFileSaysNothingAboutThem() {
+        saved(CloudKind.GEMINI, key = "KEY-GEM-7777")
+        routes.asrCloud = "cloud-gemini"
+        routes.translateCloud = "cloud-gemini"
+        val p = preview(imported(CloudKind.GEMINI, ImportStatus.UPDATED, model = "gemini-other", needsKey = false))
+        ConfigFileIo.apply(repo, routes, p, emptyMap())
+        assertEquals("gemini-other", repo.service(CloudKind.GEMINI)!!.model)
+        assertEquals("cloud-gemini", routes.asrCloud)
+        assertEquals("cloud-gemini", routes.translateCloud)
         assertEquals("7777", repo.lastFour(CloudKind.GEMINI))
     }
 
     @Test
     fun aChangedEndpointDropsTheOldKeyEvenWhenNoNewKeyIsTyped() {
-        saved(CloudKind.CUSTOM, CloudUse.TRANSLATE, key = "OLD-KEY-5555")
+        repo.save(CloudServiceSettings.suggested(CloudKind.CUSTOM).copy(model = "m"), "OLD-KEY-5555")
         val p = preview(
-            imported(
-                CloudKind.CUSTOM, ImportStatus.UPDATED, listOf(CloudUse.TRANSLATE),
-                baseUrl = "https://new.example.com/v1", dropOldKey = true, model = "m",
-            ),
+            imported(CloudKind.CUSTOM, ImportStatus.UPDATED, baseUrl = "https://new.example.com/v1", dropOldKey = true, model = "m"),
         )
-        ConfigFileIo.apply(repo, p, emptyMap())
+        ConfigFileIo.apply(repo, routes, p, emptyMap())
         assertFalse(repo.hasKey(CloudKind.CUSTOM))
         assertEquals("https://new.example.com/v1", repo.service(CloudKind.CUSTOM)!!.baseUrl)
         assertTrue("old key must not survive in storage", keys.map.isEmpty())
@@ -103,51 +148,38 @@ class ConfigFileIoTest {
 
     @Test
     fun aChangedEndpointWithATypedKeyStoresTheNewKey() {
-        saved(CloudKind.CUSTOM, CloudUse.TRANSLATE, key = "OLD-KEY-5555")
+        repo.save(CloudServiceSettings.suggested(CloudKind.CUSTOM).copy(model = "m"), "OLD-KEY-5555")
         val p = preview(
-            imported(
-                CloudKind.CUSTOM, ImportStatus.UPDATED, listOf(CloudUse.TRANSLATE),
-                baseUrl = "https://new.example.com/v1", dropOldKey = true, model = "m",
-            ),
+            imported(CloudKind.CUSTOM, ImportStatus.UPDATED, baseUrl = "https://new.example.com/v1", dropOldKey = true, model = "m"),
         )
-        ConfigFileIo.apply(repo, p, mapOf("cloud-custom" to "NEW-KEY-9999"))
+        ConfigFileIo.apply(repo, routes, p, mapOf("cloud-custom" to "NEW-KEY-9999"))
         assertEquals("9999", repo.lastFour(CloudKind.CUSTOM))
     }
 
     @Test
     fun servicesNotInTheFileAndTheirKeysAreUntouched() {
-        saved(CloudKind.CLAUDE, CloudUse.TRANSLATE, key = "CLAUDE-KEY-4242")
-        ConfigFileIo.apply(repo, preview(imported(CloudKind.GEMINI, ImportStatus.ADDED, listOf(CloudUse.ASR))), emptyMap())
-        assertEquals(setOf(CloudUse.TRANSLATE), repo.service(CloudKind.CLAUDE)!!.uses)
+        saved(CloudKind.CLAUDE, key = "CLAUDE-KEY-4242")
+        routes.translateCloud = "cloud-claude"
+        ConfigFileIo.apply(repo, routes, preview(imported(CloudKind.GEMINI, ImportStatus.ADDED), asr = "cloud-gemini"), emptyMap())
+        assertEquals("cloud-claude", routes.translateCloud)
         assertEquals("4242", repo.lastFour(CloudKind.CLAUDE))
     }
 
     @Test
     fun anUnchangedServiceWithNothingNewIsNotRewritten() {
-        saved(CloudKind.GEMINI, CloudUse.ASR, key = "KEY-GEM-7777")
-        val p = preview(imported(CloudKind.GEMINI, ImportStatus.UNCHANGED, listOf(CloudUse.ASR), needsKey = false))
-        assertFalse(ConfigFileIo.hasChanges(repo, p))
-        assertEquals(ApplyResult(0, emptyList()), ConfigFileIo.apply(repo, p, emptyMap()))
-        // A new use is a change.
-        val q = preview(imported(CloudKind.GEMINI, ImportStatus.UNCHANGED, listOf(CloudUse.TRANSLATE), needsKey = false))
-        assertTrue(ConfigFileIo.hasChanges(repo, q))
-    }
-
-    @Test
-    fun aKeystoreFailureIsReportedPerService() {
-        val broken = CloudRepository(
-            InMemoryKeyValueStore(),
-            CloudKeyVault(InMemoryKeyValueStore(), FakeCipher(throwing = true)),
-        )
-        val p = preview(imported(CloudKind.GEMINI, ImportStatus.ADDED, listOf(CloudUse.ASR)))
-        val r = ConfigFileIo.apply(broken, p, mapOf("cloud-gemini" to "KEY"))
-        assertEquals(ApplyResult(0, listOf(CloudKind.GEMINI)), r)
-        assertTrue(broken.services().isEmpty())
+        saved(CloudKind.GEMINI, key = "KEY-GEM-7777")
+        routes.asrCloud = "cloud-gemini"
+        val p = preview(imported(CloudKind.GEMINI, ImportStatus.UNCHANGED, needsKey = false), asr = "cloud-gemini")
+        assertFalse(ConfigFileIo.hasChanges(repo, routes, p))
+        assertEquals(ApplyResult(0, emptyList()), ConfigFileIo.apply(repo, routes, p, emptyMap()))
+        // A new route is a change.
+        val q = preview(imported(CloudKind.GEMINI, ImportStatus.UNCHANGED, needsKey = false), polish = "cloud-gemini")
+        assertTrue(ConfigFileIo.hasChanges(repo, routes, q))
     }
 
     @Test
     fun previewHandsTheCurrentServicesAndOnlyKeyIdsToRust() {
-        saved(CloudKind.GEMINI, CloudUse.ASR, key = "AIzaSECRETKEY1234")
+        saved(CloudKind.GEMINI, key = "AIzaSECRETKEY1234")
         val ffi = FakeFfi()
         ConfigFileIo.preview(ffi, repo, "toml text")
         val (text, current, storedKeys) = ffi.parseCalls.single()
@@ -158,28 +190,36 @@ class ConfigFileIoTest {
     }
 
     @Test
-    fun exportMapsUsesToIdsAndNeverTouchesKeyMaterial() {
-        saved(CloudKind.GEMINI, CloudUse.ASR, key = "AIzaSECRETKEY1234")
-        saved(CloudKind.CLAUDE, CloudUse.TRANSLATE, key = "CLAUDE-SECRETKEY-77")
+    fun exportWritesEachPurposesCloudServiceAndNeverTouchesKeyMaterial() {
+        saved(CloudKind.GEMINI, key = "AIzaSECRETKEY1234")
+        saved(CloudKind.CLAUDE, key = "CLAUDE-SECRETKEY-77")
+        routes.asrCloud = "cloud-gemini"
+        routes.translateCloud = "cloud-claude"
+        routes.polish = LlmRoute.Cloud("cloud-gemini")
         val ffi = FakeFfi()
-        val out = ConfigFileIo.export(ffi, repo)
+        val out = ConfigFileIo.export(ffi, repo, routes)
         val call = ffi.exportCalls.single()
         assertEquals("cloud-gemini", call[1])
         assertEquals("cloud-claude", call[2])
-        assertEquals(listOf("cloud-gemini", "cloud-claude"), call[3])
+        assertEquals("cloud-gemini", call[3])
+        assertEquals(listOf("cloud-gemini", "cloud-claude"), call[4])
         assertFalse(call.toString().contains("SECRETKEY"))
         assertFalse(out.text.contains("SECRETKEY"))
     }
 
     @Test
-    fun exportWithoutAnyUseSendsNullIds() {
+    fun exportLeavesLanAndMissingServicesOut() {
         saved(CloudKind.GEMINI)
+        routes.translate = LlmRoute.Lan
+        routes.translateCloud = "cloud-gemini"
+        routes.asrCloud = "cloud-openai" // not configured
         val ffi = FakeFfi()
-        ConfigFileIo.export(ffi, repo)
+        ConfigFileIo.export(ffi, repo, routes)
         val call = ffi.exportCalls.single()
         assertNull(call[1])
         assertNull(call[2])
-        assertEquals(emptyList<String>(), call[3])
+        assertNull(call[3])
+        assertEquals(emptyList<String>(), call[4])
     }
 
     @Test
@@ -201,6 +241,7 @@ class ConfigFileIoTest {
         assertEquals(R.string.cfg_err_too_new, ConfigFileIo.errorMessage("format_too_new"))
         assertEquals(R.string.cfg_err_other, ConfigFileIo.errorMessage("anything_else"))
         assertEquals(R.string.cfg_ignored_vocab, ConfigFileIo.ignoredLabel("vocabulary"))
+        assertEquals(R.string.cfg_ignored_route_skipped, ConfigFileIo.ignoredLabel("route.polish"))
         assertNull(ConfigFileIo.ignoredLabel("hotkey"))
     }
 

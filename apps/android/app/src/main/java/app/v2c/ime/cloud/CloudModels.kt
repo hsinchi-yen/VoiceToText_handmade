@@ -50,16 +50,29 @@ enum class CloudKind(
 
 /**
  * One configured cloud service. Never holds the API key (that lives in [CloudKeyVault]), so the
- * generated `toString()` is safe to log.
+ * generated `toString()` is safe to log. What it is used for is decided by the routes
+ * ([app.v2c.ime.route.RoutePrefs]), not by the service.
  */
 data class CloudServiceSettings(
     val kind: CloudKind,
     val model: String,
     val asrModel: String,
     val baseUrl: String,
-    val uses: Set<CloudUse>,
 ) {
     val id: String get() = kind.serviceId
+
+    /** Can recognise speech: the provider takes audio (a custom endpoint also needs its model). */
+    val hasAsr: Boolean get() = kind.supportsAsr && (kind != CloudKind.CUSTOM || asrModel.isNotBlank())
+
+    /** Has a text model (polish and translation). */
+    val hasLlm: Boolean get() = model.isNotBlank()
+
+    /** Every use the service can do; the routes pick which one it actually serves. */
+    fun capabilities(): List<CloudUse> = listOfNotNull(
+        CloudUse.ASR.takeIf { hasAsr },
+        CloudUse.TRANSLATE.takeIf { hasLlm },
+        CloudUse.POLISH.takeIf { hasLlm },
+    )
 
     fun toConfig(): CloudServiceConfig = CloudServiceConfig(
         id = id,
@@ -67,7 +80,7 @@ data class CloudServiceSettings(
         model = model.trim(),
         asrModel = asrModel.trim().ifEmpty { null },
         baseUrl = baseUrl.trim().ifEmpty { null },
-        uses = uses.sorted(),
+        uses = capabilities(),
     )
 
     companion object {
@@ -77,7 +90,6 @@ data class CloudServiceSettings(
             model = kind.suggestedModel,
             asrModel = kind.suggestedAsrModel,
             baseUrl = "",
-            uses = if (kind.supportsAsr) setOf(CloudUse.ASR, CloudUse.TRANSLATE) else setOf(CloudUse.TRANSLATE),
         )
     }
 }

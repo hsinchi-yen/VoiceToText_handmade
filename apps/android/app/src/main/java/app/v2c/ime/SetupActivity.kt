@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -40,6 +42,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,11 +76,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.flow.first
-import app.v2c.ime.asr.SharedPrefsSourcePrefs
 import app.v2c.ime.asr.SourceMenuState
 import app.v2c.ime.cloud.CloudConfigFileSection
 import app.v2c.ime.cloud.CloudSettingsSection
+import app.v2c.ime.cloud.CloudSetup
 import app.v2c.ime.cloud.rememberCloudSetup
+import app.v2c.ime.route.GeneralCard
+import app.v2c.ime.route.RouteLogic
+import app.v2c.ime.route.RoutesCard
+import app.v2c.ime.route.RuntimeStatusCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import app.v2c.ime.ui.LocalV2cStatus
 import app.v2c.ime.ui.V2cTheme
 
@@ -83,9 +94,10 @@ import app.v2c.ime.ui.V2cTheme
 private data class SectionRequest(val section: String, val seq: Int)
 
 /**
- * The only Activity: first-run guide (microphone permission, enable and select the keyboard),
- * the keyboard's source checkboxes and the cloud services. The keyboard's gear opens it with
- * [EXTRA_SECTION] = [SECTION_KEYBOARD] to land on the keyboard-sources block.
+ * The only Activity, with two tabs like the desktop. 設定: first-run guide (microphone
+ * permission, enable and select the keyboard), polish, 「各用途由誰處理」, the keyboard's source
+ * checkboxes, try-it and 更多. 服務: 「目前使用中」 and the cloud services. The keyboard's gear opens
+ * it with [EXTRA_SECTION] = [SECTION_KEYBOARD] to land on the keyboard-sources block.
  */
 class SetupActivity : ComponentActivity() {
     private var request by mutableStateOf<SectionRequest?>(null)
@@ -145,6 +157,8 @@ private fun versionName(context: Context): String = try {
     "?"
 }
 
+private enum class SetupTab { SETTINGS, SERVICES }
+
 @Composable
 private fun SetupScreen(request: SectionRequest?) {
     val context = LocalContext.current
@@ -167,8 +181,94 @@ private fun SetupScreen(request: SectionRequest?) {
         if (windowFocused) status = readStatus(context)
     }
 
+    val cloud = rememberCloudSetup()
+    // Bumped whenever the services, the routes or the keyboard pick changed (both tabs re-read).
+    var version by remember { mutableIntStateOf(0) }
+    // Opening the page migrates the routes once and loads settings and keys into the FFI.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            RouteLogic.ensureMigrated(cloud.routes, cloud.repo)
+            cloud.runtime.reload()
+        }
+        version++
+    }
+    // Coming back from the keyboard (its chip may have changed the pick): re-read.
+    LaunchedEffect(windowFocused) { if (windowFocused) version++ }
+
+    var tab by rememberSaveable { mutableStateOf(SetupTab.SETTINGS) }
+    // The gear always lands on the settings tab; the scroll request is used once.
+    var handledSeq by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(request) {
+        if (request != null && request.seq > handledSeq) tab = SetupTab.SETTINGS
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == SetupTab.SETTINGS,
+                    onClick = { tab = SetupTab.SETTINGS },
+                    icon = { Icon(painterResource(R.drawable.ic_settings), contentDescription = null) },
+                    label = { Text(stringResource(R.string.tab_settings)) },
+                )
+                NavigationBarItem(
+                    selected = tab == SetupTab.SERVICES,
+                    onClick = { tab = SetupTab.SERVICES },
+                    icon = { Icon(painterResource(R.drawable.ic_cloud), contentDescription = null) },
+                    label = { Text(stringResource(R.string.tab_services)) },
+                )
+            }
+        },
+    ) { inner ->
+        Box(
+            modifier = Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            when (tab) {
+                SetupTab.SETTINGS -> SettingsTab(
+                    status = status,
+                    onStatus = { status = it },
+                    cloud = cloud,
+                    version = version,
+                    onChanged = { version++ },
+                    scrollRequest = request?.takeIf { it.seq > handledSeq },
+                    onScrolled = { handledSeq = it },
+                )
+                SetupTab.SERVICES -> ServicesTab(cloud, version) { version++ }
+            }
+        }
+    }
+}
+
+/** A scrolling column inside a tab (insets outside the scroll, like before). */
+@Composable
+private fun TabColumn(scroll: ScrollState, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = 640.dp)
+            .fillMaxWidth()
+            // Insets outside the scroll: content never slides under the status bar or keyboard.
+            .safeDrawingPadding()
+            .verticalScroll(scroll)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) { content() }
+}
+
+@Composable
+private fun SettingsTab(
+    status: SetupStatus,
+    onStatus: (SetupStatus) -> Unit,
+    cloud: CloudSetup,
+    version: Int,
+    onChanged: () -> Unit,
+    scrollRequest: SectionRequest?,
+    onScrolled: (Int) -> Unit,
+) {
+    val context = LocalContext.current
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        status = readStatus(context)
+        onStatus(readStatus(context))
     }
     // The first step that is not done yet gets the filled (primary) button.
     val next = when {
@@ -177,111 +277,114 @@ private fun SetupScreen(request: SectionRequest?) {
         !status.selected -> 2
         else -> -1
     }
-
-    val cloud = rememberCloudSetup()
-    var cloudVersion by remember { mutableIntStateOf(0) }
-    val cloudConfigured = remember(cloudVersion) { cloud.asrConfigured() }
+    val cloudConfigured = remember(version) { cloud.asrConfigured() }
     var stepsOpen by rememberSaveable { mutableStateOf(false) }
     var moreOpen by rememberSaveable { mutableStateOf(false) }
 
     // The keyboard's gear: scroll to the keyboard-sources block once it has been laid out.
     val scroll = rememberScrollState()
     var sourcesY by remember { mutableIntStateOf(-1) }
-    LaunchedEffect(request) {
-        if (request?.section != SetupActivity.SECTION_KEYBOARD) return@LaunchedEffect
+    LaunchedEffect(scrollRequest) {
+        val req = scrollRequest ?: return@LaunchedEffect
+        if (req.section != SetupActivity.SECTION_KEYBOARD) return@LaunchedEffect
         val y = snapshotFlow { sourcesY }.first { it >= 0 }
         scroll.animateScrollTo(y)
+        onScrolled(req.seq)
     }
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    TabColumn(scroll) {
+        Header(status)
+        if (status.allDone && !stepsOpen) {
+            // Everything is set up: one line instead of the progress card and the steps.
+            ReadyLine(onExpand = { stepsOpen = true })
+        } else {
+            ProgressCard(status, onCollapse = if (status.allDone) ({ stepsOpen = false }) else null)
+
+            SectionLabel(stringResource(R.string.setup_section_steps))
+            SectionCard {
+                StepRow(
+                    index = 0,
+                    icon = R.drawable.ic_mic,
+                    title = stringResource(R.string.setup_step_permission),
+                    description = stringResource(R.string.setup_step_permission_desc),
+                    done = status.micGranted,
+                    primary = next == 0,
+                    buttonLabel = stringResource(R.string.setup_button_grant),
+                ) { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                StepRow(
+                    index = 1,
+                    icon = R.drawable.ic_keyboard,
+                    title = stringResource(R.string.setup_step_enable),
+                    description = stringResource(R.string.setup_step_enable_desc),
+                    done = status.enabled,
+                    primary = next == 1,
+                    buttonLabel = stringResource(R.string.setup_button_enable),
+                ) { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                StepRow(
+                    index = 2,
+                    icon = R.drawable.ic_swap,
+                    title = stringResource(R.string.setup_step_switch),
+                    description = stringResource(R.string.setup_step_switch_desc),
+                    done = status.selected,
+                    primary = next == 2,
+                    buttonLabel = stringResource(R.string.setup_button_switch),
+                ) { context.getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
+            }
+        }
+
+        SectionLabel(stringResource(R.string.setup_section_general))
+        SectionCard { GeneralCard(cloud, version, onChanged) }
+
+        SectionLabel(stringResource(R.string.setup_section_routes))
+        SectionCard { RoutesCard(cloud, version, onChanged) }
+
         Column(
-            modifier = Modifier
-                .widthIn(max = 640.dp)
-                .fillMaxWidth()
-                // Insets outside the scroll: content never slides under the status bar or keyboard.
-                .safeDrawingPadding()
-                .verticalScroll(scroll)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.onGloballyPositioned { sourcesY = it.positionInParent().y.toInt() },
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Header(status)
-            if (status.allDone && !stepsOpen) {
-                // Everything is set up: one line instead of the progress card and the steps.
-                ReadyLine(onExpand = { stepsOpen = true })
-            } else {
-                ProgressCard(status, onCollapse = if (status.allDone) ({ stepsOpen = false }) else null)
-
-                SectionLabel(stringResource(R.string.setup_section_steps))
-                SectionCard {
-                    StepRow(
-                        index = 0,
-                        icon = R.drawable.ic_mic,
-                        title = stringResource(R.string.setup_step_permission),
-                        description = stringResource(R.string.setup_step_permission_desc),
-                        done = status.micGranted,
-                        primary = next == 0,
-                        buttonLabel = stringResource(R.string.setup_button_grant),
-                    ) { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    StepRow(
-                        index = 1,
-                        icon = R.drawable.ic_keyboard,
-                        title = stringResource(R.string.setup_step_enable),
-                        description = stringResource(R.string.setup_step_enable_desc),
-                        done = status.enabled,
-                        primary = next == 1,
-                        buttonLabel = stringResource(R.string.setup_button_enable),
-                    ) { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    StepRow(
-                        index = 2,
-                        icon = R.drawable.ic_swap,
-                        title = stringResource(R.string.setup_step_switch),
-                        description = stringResource(R.string.setup_step_switch_desc),
-                        done = status.selected,
-                        primary = next == 2,
-                        buttonLabel = stringResource(R.string.setup_button_switch),
-                    ) { context.getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
-                }
-            }
-
-            Column(
-                modifier = Modifier.onGloballyPositioned { sourcesY = it.positionInParent().y.toInt() },
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                SectionLabel(stringResource(R.string.setup_section_sources))
-                KeyboardSourcesCard(cloudConfigured)
-            }
-
-            SectionLabel(stringResource(R.string.cloud_section))
-            CloudSettingsSection(cloud, cloudVersion) { cloudVersion++ }
-
-            SectionLabel(stringResource(R.string.setup_section_try))
-            TryCard(status.allDone)
-
-            MoreHeader(open = moreOpen) { moreOpen = !moreOpen }
-            if (moreOpen) {
-                SectionLabel(stringResource(R.string.setup_section_howto))
-                SectionCard {
-                    Tip(R.drawable.ic_touch, stringResource(R.string.setup_tip_tap))
-                    Tip(R.drawable.ic_translate, stringResource(R.string.setup_tip_translate))
-                    Tip(R.drawable.ic_swap, stringResource(R.string.setup_tip_source))
-                    Tip(R.drawable.ic_wifi, stringResource(R.string.setup_tip_network))
-                    Tip(R.drawable.ic_download, stringResource(R.string.setup_tip_local))
-                    Tip(R.drawable.ic_wifi, stringResource(R.string.setup_tip_cloud))
-                }
-                SectionLabel(stringResource(R.string.setup_section_config))
-                SectionCard { CloudConfigFileSection(cloud) { cloudVersion++ } }
-            }
-
-            Text(
-                stringResource(R.string.setup_footer, versionName(context)),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
+            SectionLabel(stringResource(R.string.setup_section_sources))
+            KeyboardSourcesCard(cloud, cloudConfigured, version, onChanged)
         }
+
+        SectionLabel(stringResource(R.string.setup_section_try))
+        TryCard(status.allDone)
+
+        MoreHeader(open = moreOpen) { moreOpen = !moreOpen }
+        if (moreOpen) {
+            SectionLabel(stringResource(R.string.setup_section_howto))
+            SectionCard {
+                Tip(R.drawable.ic_touch, stringResource(R.string.setup_tip_tap))
+                Tip(R.drawable.ic_translate, stringResource(R.string.setup_tip_translate))
+                Tip(R.drawable.ic_swap, stringResource(R.string.setup_tip_source))
+                Tip(R.drawable.ic_wifi, stringResource(R.string.setup_tip_network))
+                Tip(R.drawable.ic_check, stringResource(R.string.setup_tip_polish))
+                Tip(R.drawable.ic_download, stringResource(R.string.setup_tip_local))
+                Tip(R.drawable.ic_cloud, stringResource(R.string.setup_tip_cloud))
+            }
+            SectionLabel(stringResource(R.string.setup_section_config))
+            SectionCard { CloudConfigFileSection(cloud, onChanged) }
+        }
+
+        Text(
+            stringResource(R.string.setup_footer, versionName(context)),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun ServicesTab(cloud: CloudSetup, version: Int, onChanged: () -> Unit) {
+    TabColumn(rememberScrollState()) {
+        SectionLabel(stringResource(R.string.services_section_runtime))
+        SectionCard { RuntimeStatusCard(cloud, version) }
+
+        SectionLabel(stringResource(R.string.cloud_section))
+        CloudSettingsSection(cloud, version, onChanged)
     }
 }
 
@@ -311,10 +414,9 @@ private fun ReadyLine(onExpand: () -> Unit) {
 
 /** Checkboxes: which sources the keyboard's source menu lists (at least one stays). */
 @Composable
-private fun KeyboardSourcesCard(cloudConfigured: Boolean) {
-    val context = LocalContext.current
-    val prefs = remember { SharedPrefsSourcePrefs(context) }
-    var enabled by remember { mutableStateOf(prefs.enabledPicks) }
+private fun KeyboardSourcesCard(cloud: CloudSetup, cloudConfigured: Boolean, version: Int, onChanged: () -> Unit) {
+    val prefs = cloud.source
+    var enabled by remember(version) { mutableStateOf(prefs.enabledPicks) }
     SectionCard {
         Text(
             stringResource(R.string.setup_sources_intro),
@@ -337,6 +439,8 @@ private fun KeyboardSourcesCard(cloudConfigured: Boolean) {
                         role = Role.Checkbox,
                         onValueChange = { on ->
                             enabled = SourceMenuState.setEnabled(prefs, pick, on, cloudConfigured)
+                            // Unchecking the chosen source changes the recognition route too.
+                            onChanged()
                         },
                     )
                     .padding(horizontal = 8.dp),
