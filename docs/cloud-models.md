@@ -45,7 +45,7 @@ v2c 預設全部在本機執行；雲端是選用的。這份文件說明 Google
 
 | 用途 | 精靈預設模型 | 實測延遲（2026-11-15，免費方案） | 說明 |
 |------|--------------|----------------------------------|------|
-| 語音辨識 | `gemini-3.1-flash-lite` | 4～8 秒的句子，中位數約 1.5 秒（14 次中 2 次超過 5 秒） | 音訊以 WAV 直接送出 |
+| 語音辨識 | `gemini-3.5-flash-lite` | 4～8 秒的句子，中位數約 2.2 秒（14 次中 3 次超過 5 秒）；要更快可改 `gemini-3.1-flash-lite`（約 1.5 秒） | 音訊以 WAV 直接送出 |
 | 潤飾、中翻英 | `gemini-3.5-flash-lite` | 短句約 0.5～1 秒 | 3.5 系列最快的文字模型 |
 
 - `gemini-3.5-flash-lite` 也能做語音辨識（同一批測試中位數約 2.2 秒，14 次中 3 次超過 5 秒），想兩個用途都用 3.5 系列可以選它。
@@ -61,7 +61,7 @@ v2c 預設全部在本機執行；雲端是選用的。這份文件說明 Google
 | 情境 | 語音辨識 | 潤飾 | 中翻英 |
 |------|----------|------|--------|
 | **有 NVIDIA 顯示卡（建議）** | 本機 Breeze | Claude `claude-haiku-5-5` | Claude `claude-haiku-5-5` |
-| 沒有顯示卡、想要準確 | Gemini `gemini-3.1-flash-lite` 或 OpenAI `gpt-transcribe` | 同一家的文字模型（Gemini 為 `gemini-3.5-flash-lite`） | 同一家的文字模型 |
+| 沒有顯示卡、想要準確 | Gemini `gemini-3.5-flash-lite` 或 OpenAI `gpt-transcribe` | 同一家的文字模型（Gemini 為 `gemini-3.5-flash-lite`） | 同一家的文字模型 |
 | 只想付一家 | OpenAI 或 Gemini 全部三項 | ← | ← |
 | 翻譯品質優先 | 本機 Breeze | Claude `claude-haiku-5-5` | Claude `claude-sonnet-5-5` |
 | 公司內有自架伺服器 | 見 [lan-server-guide.md](lan-server-guide.md) | ← | ← |

@@ -202,10 +202,11 @@ pub fn suggested_models(kind: CloudKind) -> SuggestedModels {
         },
         // Measured 2026-11-15 on the free tier: `gemini-3.6-flash` took 18-25 s even with
         // thinking off (always past the 3 s text timeout) and has 20 free requests a day.
-        // Lite models answered text in ~0.5-1 s; for 4-8 s clips `gemini-3.1-flash-lite`
-        // had a median of 1.5 s (2 of 14 over 5 s), `gemini-3.5-flash-lite` 2.2 s (3 of 14).
+        // Lite models answered text in ~0.5-1 s; for 4-8 s clips `gemini-3.5-flash-lite`
+        // had a median of 2.2 s (3 of 14 over 5 s), `gemini-3.1-flash-lite` 1.5 s (2 of 14);
+        // the user chose the 3.5 series for recognition.
         CloudKind::Gemini => SuggestedModels {
-            asr: Some("gemini-3.1-flash-lite"),
+            asr: Some("gemini-3.5-flash-lite"),
             llm: Some("gemini-3.5-flash-lite"),
         },
         CloudKind::Claude => SuggestedModels {
@@ -810,7 +811,7 @@ mod tests {
     #[test]
     fn gemini_suggests_separate_fast_models() {
         let g = suggested_models(CloudKind::Gemini);
-        assert_eq!(g.asr, Some("gemini-3.1-flash-lite"));
+        assert_eq!(g.asr, Some("gemini-3.5-flash-lite"));
         assert_eq!(g.llm, Some("gemini-3.5-flash-lite"));
         let o = suggested_models(CloudKind::OpenAi);
         assert!(o.asr.is_some() && o.llm.is_some() && o.asr != o.llm);

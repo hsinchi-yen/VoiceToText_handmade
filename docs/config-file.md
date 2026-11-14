@@ -144,7 +144,7 @@ translate = "my-claude"
 [[cloud]]
 id = "my-gemini"
 kind = "gemini"
-asr_model = "gemini-3.1-flash-lite"
+asr_model = "gemini-3.5-flash-lite"
 
 [[cloud]]
 id = "my-claude"

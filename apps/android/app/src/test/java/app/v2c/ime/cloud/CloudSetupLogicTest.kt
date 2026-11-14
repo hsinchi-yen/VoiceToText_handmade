@@ -20,7 +20,7 @@ class CloudSetupLogicTest {
     @Test
     fun suggestedModelsAndKeyPagesMatchTheDesktop() {
         // Speech recognition and text are suggested separately (v2c_core::route::suggested_models).
-        assertEquals("gemini-3.1-flash-lite", CloudKind.GEMINI.suggestedAsrModel)
+        assertEquals("gemini-3.5-flash-lite", CloudKind.GEMINI.suggestedAsrModel)
         assertEquals("gemini-3.5-flash-lite", CloudKind.GEMINI.suggestedModel)
         assertEquals("gpt-transcribe", CloudKind.OPENAI.suggestedAsrModel)
         assertEquals("gpt-6-luna", CloudKind.OPENAI.suggestedModel)

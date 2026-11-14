@@ -164,7 +164,7 @@ val cfg = CloudServiceConfig(
     id = "cloud-asr",                  // stable id; must not equal a LAN id such as "tn-qwen"
     provider = CloudProvider.GEMINI,   // GEMINI / OPENAI / CLAUDE / CUSTOM
     model = "gemini-3.5-flash-lite",   // text model (translation)
-    asrModel = "gemini-3.1-flash-lite", // null / blank = the provider's suggested model
+    asrModel = "gemini-3.5-flash-lite", // null / blank = the provider's suggested model
     baseUrl = null,                    // required for CUSTOM; HTTPS only (HTTP on loopback)
     uses = listOf(CloudUse.ASR, CloudUse.TRANSLATE),
     asrTimeoutMs = null,               // optional; e.g. 20000uL for a slow custom endpoint

@@ -24,7 +24,7 @@ enum class CloudKind(
     GEMINI(
         CloudProvider.GEMINI, "cloud-gemini", "Gemini", keyRequired = true, supportsAsr = true,
         keyPageUrl = "https://aistudio.google.com/apikey",
-        suggestedModel = "gemini-3.5-flash-lite", suggestedAsrModel = "gemini-3.1-flash-lite",
+        suggestedModel = "gemini-3.5-flash-lite", suggestedAsrModel = "gemini-3.5-flash-lite",
     ),
     OPENAI(
         CloudProvider.OPENAI, "cloud-openai", "OpenAI", keyRequired = true, supportsAsr = true,

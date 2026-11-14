@@ -296,7 +296,7 @@
 ## Google Gemini 相容性＋模型選擇（2026-11-15，分支 `t1.x-gemini-compat`，基於 `t2.x-android-routes`）
 > 起因：自訂相容端點接 Gemini 一律 HTTP 400（`chat_template_kwargs`）；Gemini 3 Flash 預設思考，回空白或超時；建議模型 `gemini-3.6-flash` 實測 18～25 秒。
 - [x] `v2c-core`（不改公開介面）：`OpenAiCompatLlm` 依網址決定關思考的欄位（區網／自架送 `chat_template_kwargs`，`generativelanguage.googleapis.com` 送 `reasoning_effort: "minimal"`，官方雲端不送）；400 時去掉該欄位重送一次，成功就記住；原生 Gemini（文字與語音辨識）送 `thinkingLevel: "minimal"`，同樣 400 時去掉重送並記住
-- [x] 建議模型分用途：Gemini 辨識 `gemini-3.1-flash-lite`、文字 `gemini-3.5-flash-lite`（OpenAI、Claude 原本就分開）；核心、桌面、Android `CloudKind`、範例設定檔與文件同步；已存的模型名稱不改
+- [x] 建議模型分用途：Gemini 辨識與文字都建議 `gemini-3.5-flash-lite`（使用者選 3.5 系列；OpenAI、Claude 原本就分開）；核心、桌面、Android `CloudKind`、範例設定檔與文件同步；已存的模型名稱不改
 - [x] 模型清單：核心濾掉 v2c 用不到的 Gemini／OpenAI 模型；桌面精靈兩個欄位各自的下拉清單（`cloud_models` 多 `asr_models`／`llm_models`）；Android 測試連線通過後讀清單，模型欄位右側「選擇」選單（FFI 新增 `cloud_models` 與 `CloudModelChoices`）
 - [x] 桌面精靈：填 Gemini 相容網址時不再提示「網址通常以 /v1 結尾」，改顯示 Gemini 說明
 - [x] 文件：`docs/cloud-models.md` Gemini 段、`docs/cloud-setup.md`〈Google Gemini 的設定和其他家不一樣〉（內建服務、自訂端點、語音辨識與 TTS 的差別、免費方案）、`tasks/plan.md` 第 6.2 與 8.3 節、`crates/v2c-ffi/ANDROID.md`
