@@ -5,7 +5,7 @@
 //! no `Debug` output, error or return value carries them.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -132,7 +132,7 @@ impl CloudProvider {
 }
 
 /// What a cloud service is used for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum CloudUse {
     Asr,
     Translate,
@@ -297,6 +297,18 @@ pub(crate) struct Registry {
     /// Per-service purpose limits (`CloudServiceConfig::uses`). Services without an entry
     /// (the LAN ones) are unrestricted.
     uses: HashMap<String, Vec<CloudUse>>,
+    /// Providers built on first use and kept for this registry's lifetime, so what they learn
+    /// (e.g. that a model rejects the thinking field, which otherwise costs a second request
+    /// and a second audio upload on every utterance) carries over between calls. A new
+    /// registry (`set_cloud_services`, `load_lan_services`) starts empty.
+    providers: ProviderCache,
+}
+
+/// Built providers by service id (ASR) and by (service id, purpose) (text).
+#[derive(Default)]
+struct ProviderCache {
+    asr: Mutex<HashMap<String, Arc<dyn AsrProvider>>>,
+    llm: Mutex<HashMap<(String, CloudUse), Arc<dyn LlmProvider>>>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -338,6 +350,7 @@ impl Registry {
             keys,
             http: cloud_http_client().map_err(FfiError::from)?,
             uses: HashMap::new(),
+            providers: ProviderCache::default(),
         })
     }
 
@@ -391,6 +404,7 @@ impl Registry {
             keys: store,
             http: cloud_http_client().map_err(FfiError::from)?,
             uses,
+            providers: ProviderCache::default(),
         })
     }
 
@@ -490,6 +504,51 @@ impl Registry {
         }
     }
 
+    /// The recognition provider for `svc` (its own `asr_timeout`), built once.
+    fn asr_provider(&self, svc: &CloudService) -> Result<Arc<dyn AsrProvider>, FfiError> {
+        let mut cache = self.providers.asr.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = cache.get(&svc.id) {
+            return Ok(Arc::clone(p));
+        }
+        let timeout = svc.asr_timeout(&TimeoutConfig::default());
+        let p: Arc<dyn AsrProvider> = build_cloud_asr(svc, &self.keys, &self.http, timeout)
+            .map_err(FfiError::from)?
+            .ok_or(FfiError::Unsupported)?
+            .into();
+        cache.insert(svc.id.clone(), Arc::clone(&p));
+        Ok(p)
+    }
+
+    /// The text provider for `svc` and `purpose`, built once with the longest text timeout
+    /// ([`TRANSLATE_TIMEOUT_MS`]); polish enforces its shorter, length-based limit around it.
+    fn llm_provider(
+        &self,
+        svc: &CloudService,
+        purpose: CloudUse,
+    ) -> Result<Arc<dyn LlmProvider>, FfiError> {
+        let mut cache = self.providers.llm.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (svc.id.clone(), purpose);
+        if let Some(p) = cache.get(&key) {
+            return Ok(Arc::clone(p));
+        }
+        let stage = match purpose {
+            CloudUse::Polish => Stage::Polish,
+            _ => Stage::Translate,
+        };
+        let p: Arc<dyn LlmProvider> = build_cloud_llm(
+            svc,
+            &self.keys,
+            &self.http,
+            Duration::from_millis(TRANSLATE_TIMEOUT_MS),
+            stage,
+        )
+        .map_err(FfiError::from)?
+        .ok_or(FfiError::Unsupported)?
+        .into();
+        cache.insert(key, Arc::clone(&p));
+        Ok(p)
+    }
+
     #[cfg(test)]
     pub(crate) fn has_key(&self, id: &str) -> bool {
         matches!(self.keys.get(id), Ok(Some(_)))
@@ -507,10 +566,7 @@ impl Registry {
         }
         let svc = self.service(service_id)?;
         self.check_use(svc, CloudUse::Asr)?;
-        let timeout = svc.asr_timeout(&TimeoutConfig::default());
-        let asr: Box<dyn AsrProvider> = build_cloud_asr(svc, &self.keys, &self.http, timeout)
-            .map_err(FfiError::from)?
-            .ok_or(FfiError::Unsupported)?;
+        let asr = self.asr_provider(svc)?;
         let clip = AudioClip {
             samples: pcm_le
                 .as_chunks::<2>()
@@ -533,15 +589,7 @@ impl Registry {
         }
         let svc = self.service(service_id)?;
         self.check_use(svc, CloudUse::Translate)?;
-        let llm: Box<dyn LlmProvider> = build_cloud_llm(
-            svc,
-            &self.keys,
-            &self.http,
-            Duration::from_millis(TRANSLATE_TIMEOUT_MS),
-            Stage::Translate,
-        )
-        .map_err(FfiError::from)?
-        .ok_or(FfiError::Unsupported)?;
+        let llm = self.llm_provider(svc, CloudUse::Translate)?;
         let out = llm
             .complete(&prompts::translate(&[]), &prompts::wrap_transcript(text))
             .await
@@ -564,10 +612,7 @@ impl Registry {
         let svc = self.service(service_id)?;
         self.check_use(svc, CloudUse::Polish)?;
         let limit = Duration::from_millis(polish_timeout_ms(text.chars().count()));
-        let llm: Box<dyn LlmProvider> =
-            build_cloud_llm(svc, &self.keys, &self.http, limit, Stage::Polish)
-                .map_err(FfiError::from)?
-                .ok_or(FfiError::Unsupported)?;
+        let llm = self.llm_provider(svc, CloudUse::Polish)?;
         let out = tokio::time::timeout(
             limit,
             llm.complete(&prompts::polish(&[]), &prompts::wrap_transcript(text)),
@@ -947,7 +992,7 @@ mod tests {
 #[cfg(test)]
 mod cloud_tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1162,6 +1207,81 @@ mod cloud_tests {
                 "from gemini"
             );
             assert_eq!(run(r.translate("好", "g")).unwrap(), "Good.");
+        });
+    }
+
+    /// Mounts: 400 for a POST whose JSON body has `field` (top level, or in `generationConfig`),
+    /// `ok` otherwise.
+    fn reject_field(
+        server: &MockServer,
+        rt: &tokio::runtime::Runtime,
+        field: &'static str,
+        ok: Value,
+    ) {
+        rt.block_on(async {
+            Mock::given(method("POST"))
+                .and(move |r: &wiremock::Request| {
+                    serde_json::from_slice::<Value>(&r.body).is_ok_and(|b| {
+                        b.get(field).is_some() || b["generationConfig"].get(field).is_some()
+                    })
+                })
+                .respond_with(ResponseTemplate::new(400))
+                .with_priority(1)
+                .mount(server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(ok))
+                .mount(server)
+                .await;
+        });
+    }
+
+    fn post_count(server: &MockServer, rt: &tokio::runtime::Runtime) -> usize {
+        rt.block_on(server.received_requests()).unwrap().len()
+    }
+
+    /// Providers are kept per registry, so a rejected thinking field is learnt once: the
+    /// second utterance sends one request (one audio upload), not two.
+    #[test]
+    fn rejected_thinking_field_is_remembered_across_calls() {
+        with_server(|server, rt| {
+            reject_field(
+                server,
+                rt,
+                "thinkingConfig",
+                json!({"candidates": [{"content": {"parts": [{"text": "好"}]}, "finishReason": "STOP"}]}),
+            );
+            let base = format!("{}/v1beta", server.uri());
+            let r = Registry::from_cloud(
+                vec![cfg("g", CloudProvider::Gemini, Some(&base))],
+                keys("g", "AIza-1"),
+            )
+            .unwrap();
+            for _ in 0..2 {
+                assert_eq!(run(r.transcribe(vec![9; PCM], 16000, "g")).unwrap(), "好");
+            }
+            assert_eq!(post_count(server, rt), 3);
+        });
+        with_server(|server, rt| {
+            reject_field(
+                server,
+                rt,
+                "chat_template_kwargs",
+                json!({"choices": [{"message": {"role": "assistant", "content": "Good."}}]}),
+            );
+            let base = format!("{}/v1", server.uri());
+            let mut c = cfg("c", CloudProvider::Custom, Some(&base));
+            c.uses = vec![CloudUse::Translate, CloudUse::Polish];
+            let r = Registry::from_cloud(vec![c], HashMap::new()).unwrap();
+            for _ in 0..2 {
+                assert_eq!(run(r.translate("好", "c")).unwrap(), "Good.");
+            }
+            assert_eq!(post_count(server, rt), 3);
+            // Polish has its own provider: it learns once too.
+            for _ in 0..2 {
+                run(r.polish("好", "c")).unwrap();
+            }
+            assert_eq!(post_count(server, rt), 6);
         });
     }
 
