@@ -184,7 +184,9 @@ pub fn default_base_url(kind: CloudKind) -> Option<&'static str> {
     }
 }
 
-/// Pre-filled model ids for the wizard (verified against vendor docs, 2026-11).
+/// Pre-filled model ids for the wizard (verified against vendor docs, 2026-11). Speech
+/// recognition and text are suggested separately: the best model for one is often not the
+/// best (or not even able to do) the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuggestedModels {
     pub asr: Option<&'static str>,
@@ -198,9 +200,13 @@ pub fn suggested_models(kind: CloudKind) -> SuggestedModels {
             asr: Some("gpt-transcribe"),
             llm: Some("gpt-6-luna"),
         },
+        // Measured 2026-11-15 on the free tier: `gemini-3.6-flash` took 18-25 s even with
+        // thinking off (always past the 3 s text timeout) and has 20 free requests a day.
+        // Lite models answered text in ~0.5-1 s; for 4-8 s clips `gemini-3.1-flash-lite`
+        // had a median of 1.5 s (2 of 14 over 5 s), `gemini-3.5-flash-lite` 2.2 s (3 of 14).
         CloudKind::Gemini => SuggestedModels {
-            asr: Some("gemini-3.6-flash"),
-            llm: Some("gemini-3.6-flash"),
+            asr: Some("gemini-3.1-flash-lite"),
+            llm: Some("gemini-3.5-flash-lite"),
         },
         CloudKind::Claude => SuggestedModels {
             asr: None,
@@ -614,6 +620,43 @@ async fn list_models(
     parse_models(kind, &v).ok_or_else(|| call.error(ProviderErrorKind::BadResponse))
 }
 
+/// Name parts of listed models v2c cannot use for speech recognition or text: speech
+/// synthesis, image generation, embeddings, live/streaming-only and agent models. Gemini's
+/// list has no input-modality field, so this goes by name.
+const NOT_FOR_V2C: &[&str] = &[
+    "tts",
+    "image",
+    "embedding",
+    "nano-banana",
+    "robotics",
+    "computer-use",
+    "live",
+    "native-audio",
+    "aqa",
+    // `gemini-3.5-transcribe` rejects `systemInstruction` ("Developer instruction is not
+    // enabled for this model", 2026-11-15), which v2c's recognition request needs.
+    "transcribe",
+];
+
+/// Same idea for OpenAI's list (it also lists DALL-E, Sora, moderation, realtime models).
+const OPENAI_NOT_FOR_V2C: &[&str] = &[
+    "tts",
+    "image",
+    "embedding",
+    "dall-e",
+    "sora",
+    "moderation",
+    "realtime",
+    "computer-use",
+    "babbage",
+    "davinci",
+];
+
+fn usable(id: &str, not_for_v2c: &[&str]) -> bool {
+    let id = id.to_ascii_lowercase();
+    !not_for_v2c.iter().any(|p| id.contains(p))
+}
+
 fn parse_models(kind: CloudKind, v: &Value) -> Option<Vec<String>> {
     let ids = match kind {
         CloudKind::Gemini => v
@@ -628,6 +671,15 @@ fn parse_models(kind: CloudKind, v: &Value) -> Option<Vec<String>> {
             })
             .filter_map(|m| m.get("name").and_then(Value::as_str))
             .map(|n| n.trim_start_matches("models/").to_owned())
+            .filter(|id| usable(id, NOT_FOR_V2C))
+            .collect(),
+        CloudKind::OpenAi => v
+            .get("data")?
+            .as_array()?
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .filter(|id| usable(id, OPENAI_NOT_FOR_V2C))
+            .map(str::to_owned)
             .collect(),
         _ => v
             .get("data")?
@@ -756,6 +808,31 @@ mod tests {
     }
 
     #[test]
+    fn gemini_suggests_separate_fast_models() {
+        let g = suggested_models(CloudKind::Gemini);
+        assert_eq!(g.asr, Some("gemini-3.1-flash-lite"));
+        assert_eq!(g.llm, Some("gemini-3.5-flash-lite"));
+        let o = suggested_models(CloudKind::OpenAi);
+        assert!(o.asr.is_some() && o.llm.is_some() && o.asr != o.llm);
+    }
+
+    #[test]
+    fn openai_list_drops_models_v2c_cannot_use() {
+        let v = json!({"data": [
+            {"id": "gpt-transcribe"}, {"id": "gpt-6-luna"}, {"id": "tts-1"},
+            {"id": "text-embedding-3-small"}, {"id": "dall-e-3"}, {"id": "gpt-image-1"},
+            {"id": "omni-moderation-latest"}, {"id": "gpt-realtime"}, {"id": "whisper-1"}
+        ]});
+        assert_eq!(
+            parse_models(CloudKind::OpenAi, &v).unwrap(),
+            ["gpt-transcribe", "gpt-6-luna", "whisper-1"]
+        );
+        // A self-hosted server's list is shown as it is.
+        let all = parse_models(CloudKind::OpenAiCompat, &v).unwrap();
+        assert_eq!(all.len(), 9);
+    }
+
+    #[test]
     fn official_apis_require_https_except_loopback() {
         for kind in [CloudKind::OpenAi, CloudKind::Gemini, CloudKind::Claude] {
             let mut s = svc("x", kind);
@@ -829,7 +906,11 @@ mod tests {
             .and(header("x-goog-api-key", "AIza-TEST"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": [
                 {"name": "models/g-flash", "supportedGenerationMethods": ["generateContent"]},
-                {"name": "models/g-embed", "supportedGenerationMethods": ["embedContent"]}
+                {"name": "models/g-embed", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/g-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/g-flash-image", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/g-transcribe", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/g-live", "supportedGenerationMethods": ["bidiGenerateContent"]}
             ]})))
             .mount(&server)
             .await;

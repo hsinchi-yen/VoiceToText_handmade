@@ -567,7 +567,7 @@ fn engine_value(kind: LocalAsrKind) -> &'static str {
     }
 }
 
-/// 「Gemini：gemini・gemini-3.6-flash」.
+/// 「Gemini：gemini・gemini-3.5-flash-lite」.
 fn cloud_text(cfg: &Config, id: &str, asr: bool) -> String {
     let Some(svc) = cfg.cloud_service(id) else {
         return id.to_owned();
