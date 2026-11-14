@@ -80,7 +80,16 @@ impl CallSite {
     /// Sends with the call's timeout (covers connect through the full body) and maps
     /// transport failures and non-2xx statuses to `V2cError`.
     pub async fn send(&self, req: RequestBuilder) -> Result<Response> {
-        match self.send_or_rejected(req).await? {
+        self.send_within(req, self.timeout).await
+    }
+
+    /// [`CallSite::send`] with a shorter `timeout` (what is left of the call's budget, e.g. for
+    /// a retry). A timeout is still reported as the call's own `timeout`.
+    async fn send_within(&self, req: RequestBuilder, timeout: Duration) -> Result<Response> {
+        if timeout.is_zero() {
+            return Err(self.timeout_error());
+        }
+        match self.send_or_rejected(req, timeout).await? {
             Ok(resp) => Ok(resp),
             Err(()) => Err(self.error(ProviderErrorKind::BadResponse)),
         }
@@ -91,9 +100,10 @@ impl CallSite {
     async fn send_or_rejected(
         &self,
         req: RequestBuilder,
+        timeout: Duration,
     ) -> Result<std::result::Result<Response, ()>> {
         let resp = req
-            .timeout(self.timeout)
+            .timeout(timeout)
             .send()
             .await
             .map_err(|e| self.transport_error(&e))?;
@@ -114,13 +124,23 @@ impl CallSite {
         self.parse_json(resp).await
     }
 
+    /// [`CallSite::send_json`] within a shorter `timeout` (see [`CallSite::send_within`]).
+    pub async fn send_json_within(
+        &self,
+        req: RequestBuilder,
+        timeout: Duration,
+    ) -> Result<serde_json::Value> {
+        let resp = self.send_within(req, timeout).await?;
+        self.parse_json(resp).await
+    }
+
     /// Sends and parses a JSON body; `Ok(None)` for a plain `400` (see
     /// [`CallSite::send_or_rejected`]).
     pub async fn send_json_or_rejected(
         &self,
         req: RequestBuilder,
     ) -> Result<Option<serde_json::Value>> {
-        match self.send_or_rejected(req).await? {
+        match self.send_or_rejected(req, self.timeout).await? {
             Ok(resp) => self.parse_json(resp).await.map(Some),
             Err(()) => Ok(None),
         }

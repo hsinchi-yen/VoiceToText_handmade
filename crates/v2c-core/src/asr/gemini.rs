@@ -6,7 +6,7 @@
 //! `llm::gemini`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -72,6 +72,7 @@ impl GeminiCall<'_> {
                 .header("x-goog-api-key", self.api_key.expose())
                 .json(body)
         };
+        let started = Instant::now();
         let v = if self.thinking.rejected.load(Ordering::Relaxed) {
             self.call.send_json(request(&body)).await?
         } else {
@@ -82,7 +83,9 @@ impl GeminiCall<'_> {
                     if let Some(config) = body["generationConfig"].as_object_mut() {
                         config.remove("thinkingConfig");
                     }
-                    let v = self.call.send_json(request(&body)).await?;
+                    // The retry gets only what is left of the call's timeout.
+                    let rest = self.call.timeout.saturating_sub(started.elapsed());
+                    let v = self.call.send_json_within(request(&body), rest).await?;
                     self.thinking.rejected.store(true, Ordering::Relaxed);
                     v
                 }
@@ -327,6 +330,42 @@ mod tests {
             .collect();
         // First call: rejected, then retried without; second call goes straight without.
         assert_eq!(levels, [Some("minimal".to_owned()), None, None]);
+    }
+
+    #[tokio::test]
+    async fn retry_gets_only_the_rest_of_the_timeout() {
+        // 200 ms to reject + 200 ms for the retry > the 300 ms timeout.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": "minimal"}}}),
+            ))
+            .respond_with(ResponseTemplate::new(400).set_delay(Duration::from_millis(200)))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(ok_body("好"))
+                    .set_delay(Duration::from_millis(200)),
+            )
+            .mount(&server)
+            .await;
+        let started = std::time::Instant::now();
+        let err = asr(&server).transcribe(&tone(), &ctx()).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                V2cError::Timeout {
+                    stage: Stage::Asr,
+                    ms: 300
+                }
+            ),
+            "{err:?}"
+        );
+        // A full fresh timeout for the retry would take at least 400 ms.
+        assert!(started.elapsed() < Duration::from_millis(390));
     }
 
     #[tokio::test]

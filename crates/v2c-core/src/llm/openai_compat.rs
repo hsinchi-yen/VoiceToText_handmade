@@ -163,12 +163,16 @@ impl OpenAiCompatLlm {
         }
     }
 
-    /// `POST {base_url}/chat/completions` with `body`.
-    async fn post_chat(&self, body: &ChatRequest<'_>) -> Result<reqwest::Response> {
+    /// `POST {base_url}/chat/completions` with `body`, within `timeout`.
+    async fn post_chat(
+        &self,
+        body: &ChatRequest<'_>,
+        timeout: Duration,
+    ) -> Result<reqwest::Response> {
         let mut req = self
             .client
             .post(format!("{}/chat/completions", self.base_url))
-            .timeout(self.timeout)
+            .timeout(timeout)
             .json(body);
         if let Some(key) = &self.api_key {
             req = req.bearer_auth(key);
@@ -375,11 +379,19 @@ impl LlmProvider for OpenAiCompatLlm {
         } else {
             self.thinking
         };
-        let mut resp = self.post_chat(&with_thinking(&body, thinking)).await?;
+        let started = std::time::Instant::now();
+        let mut resp = self
+            .post_chat(&with_thinking(&body, thinking), self.timeout)
+            .await?;
         // A strict server rejects a field it does not know (or a model rejects the thinking
-        // level) with 400: try once more without it, and remember if that worked.
+        // level) with 400: try once more without it, and remember if that worked. The retry
+        // gets only what is left of the timeout.
         if thinking != ThinkingOff::Omit && resp.status() == reqwest::StatusCode::BAD_REQUEST {
-            resp = self.post_chat(&body).await?;
+            let rest = self.timeout.saturating_sub(started.elapsed());
+            if rest.is_zero() {
+                return Err(self.timeout_err());
+            }
+            resp = self.post_chat(&body, rest).await?;
             if resp.status().is_success() {
                 self.thinking_rejected.store(true, Ordering::Relaxed);
             }
@@ -954,6 +966,33 @@ mod wire_tests {
                 .collect();
             assert_eq!(has, [true, false, false], "{field}");
         }
+    }
+
+    #[tokio::test]
+    async fn retry_gets_only_the_rest_of_the_timeout() {
+        // 300 ms to reject + 300 ms for the retry > the 500 ms timeout.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(|r: &Request| {
+                serde_json::from_slice::<Value>(&r.body)
+                    .is_ok_and(|b| b.get("chat_template_kwargs").is_some())
+            })
+            .respond_with(ResponseTemplate::new(400).set_delay(Duration::from_millis(300)))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(reply("ok").set_delay(Duration::from_millis(300)))
+            .mount(&server)
+            .await;
+        let started = std::time::Instant::now();
+        let err = with(&server, ThinkingOff::TemplateKwargs)
+            .complete(SYSTEM, USER)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, V2cError::Timeout { ms: 500, .. }), "{err:?}");
+        // A full fresh timeout for the retry would take at least 600 ms.
+        assert!(started.elapsed() < Duration::from_millis(590));
     }
 
     #[tokio::test]
