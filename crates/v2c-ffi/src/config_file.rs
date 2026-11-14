@@ -2,8 +2,8 @@
 //!
 //! All rules live in `v2c_core::portable`; this module only maps the phone's model onto it:
 //! one service per provider (fixed ids `cloud-gemini`, `cloud-openai`, `cloud-claude`,
-//! `cloud-custom`), HTTPS endpoints only, one service for recognition and one for translation,
-//! no polish and no vocabulary. Nothing here logs; keys never enter or leave (only whether a key
+//! `cloud-custom`), HTTPS endpoints only, one cloud service each for recognition, polish and
+//! translation, no vocabulary. Nothing here logs; keys never enter or leave (only whether a key
 //! is stored), and text, ids and URLs of the file are never put into errors.
 
 use v2c_core::config::{CloudKind, CloudService, Config};
@@ -34,7 +34,8 @@ pub enum SkipReason {
     /// An official service with its own `base_url` (the phone cannot show or edit one).
     OfficialBaseUrl,
     /// The phone keeps one service per provider and another service of the same provider was
-    /// taken instead (the one used by `route.asr`, then `route.translate`, else the first).
+    /// taken instead (the one used by `route.asr`, then `route.translate`, then `route.polish`,
+    /// else the first).
     DuplicateProvider,
 }
 
@@ -76,11 +77,13 @@ pub struct ConfigFilePreview {
     pub exported_from: Option<String>,
     pub services: Vec<ImportedService>,
     pub skipped: Vec<SkippedService>,
-    /// Phone id that gets the recognition use / the translation use, if the file names one.
+    /// Phone id that becomes the cloud service for recognition / translation / polish, if the
+    /// file names one (`local` and skipped services name none).
     pub asr_service: Option<String>,
     pub translate_service: Option<String>,
+    pub polish_service: Option<String>,
     /// Parts of the file not used: sections and unknown fields (names only), plus
-    /// `route.polish`, `route.asr` / `route.translate` when their service was skipped,
+    /// `route.asr` / `route.translate` / `route.polish` when their service was skipped,
     /// `preset.default_keys` and `vocabulary`.
     pub ignored: Vec<String>,
 }
@@ -96,6 +99,7 @@ impl ConfigFilePreview {
             skipped: vec![],
             asr_service: None,
             translate_service: None,
+            polish_service: None,
             ignored: vec![],
         }
     }
@@ -208,14 +212,17 @@ pub fn preview(
         }
     }
 
-    // 2. One service per provider: the one used by route.asr, then route.translate, else first.
+    // 2. One service per provider: the one used by route.asr, then route.translate, then
+    // route.polish, else the first.
     let rank = |s: &CloudService| {
         if file.route.asr.as_deref() == Some(&s.id) {
             0
         } else if file.route.translate.as_deref() == Some(&s.id) {
             1
-        } else {
+        } else if file.route.polish.as_deref() == Some(&s.id) {
             2
+        } else {
+            3
         }
     };
     let mut chosen: Vec<&CloudService> = Vec::new();
@@ -270,14 +277,7 @@ pub fn preview(
     };
     let asr_service = target(&file.route.asr, "route.asr", &mut ignored);
     let translate_service = target(&file.route.translate, "route.translate", &mut ignored);
-    if file
-        .route
-        .polish
-        .as_deref()
-        .is_some_and(|p| p != v2c_core::config::LOCAL)
-    {
-        ignored.push("route.polish".into());
-    }
+    let polish_service = target(&file.route.polish, "route.polish", &mut ignored);
     if !file.default_keys.is_empty() {
         ignored.push("preset.default_keys".into());
     }
@@ -327,6 +327,9 @@ pub fn preview(
             if translate_service.as_deref() == Some(&s.id) {
                 uses.push(CloudUse::Translate);
             }
+            if polish_service.as_deref() == Some(&s.id) {
+                uses.push(CloudUse::Polish);
+            }
             ImportedService {
                 source_id: source_of(&s.id),
                 config: CloudServiceConfig {
@@ -354,12 +357,13 @@ pub fn preview(
         skipped,
         asr_service,
         translate_service,
+        polish_service,
         ignored,
     }
 }
 
-/// Drops the `[route]` lines the phone has nothing to say about (`polish`, the fallback flag and
-/// purposes that stay `local`), so importing the file on the desktop does not reset those
+/// Drops the `[route]` lines the phone has nothing to say about (the fallback flag and purposes
+/// that stay `local`), so importing the file on the desktop does not reset those
 /// settings. An emptied `[route]` section is removed with its comment.
 fn strip_idle_route(text: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
@@ -370,9 +374,9 @@ fn strip_idle_route(text: &str) -> String {
             in_route = t == "[route]";
         }
         let idle = in_route
-            && (t.starts_with("polish =")
-                || t.starts_with("cloud_fallback_to_local =")
+            && (t.starts_with("cloud_fallback_to_local =")
                 || t == "asr = \"local\""
+                || t == "polish = \"local\""
                 || t == "translate = \"local\"");
         if !idle {
             kept.push(line);
@@ -396,21 +400,31 @@ fn strip_idle_route(text: &str) -> String {
     s
 }
 
-/// The phone's cloud services as portable file text. No keys, no vocabulary, no polish.
-/// `asr_id` / `translate_id` name the services used for each purpose. `stored_keys` are the ids
-/// that have a stored key (a Custom service is listed under `needs_key` only then).
+/// The cloud service the phone uses for each purpose (`None`: no cloud service, left out of the
+/// exported `[route]`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RouteIds<'a> {
+    pub asr: Option<&'a str>,
+    pub translate: Option<&'a str>,
+    pub polish: Option<&'a str>,
+}
+
+/// The phone's cloud services as portable file text. No keys, no vocabulary. `routes` name the
+/// services used for each purpose. `stored_keys` are the ids that have a stored key (a Custom
+/// service is listed under `needs_key` only then).
 pub fn export(
     services: &[CloudServiceConfig],
-    asr_id: Option<&str>,
-    translate_id: Option<&str>,
+    routes: RouteIds<'_>,
     stored_keys: &[String],
 ) -> ConfigFileExport {
     let mut cfg = Config {
         cloud: services.iter().map(to_core).collect(),
         ..Config::default()
     };
-    cfg.route.asr = asr_id.unwrap_or(v2c_core::config::LOCAL).to_owned();
-    cfg.route.translate = translate_id.unwrap_or(v2c_core::config::LOCAL).to_owned();
+    let local = v2c_core::config::LOCAL;
+    cfg.route.asr = routes.asr.unwrap_or(local).to_owned();
+    cfg.route.translate = routes.translate.unwrap_or(local).to_owned();
+    cfg.route.polish = routes.polish.unwrap_or(local).to_owned();
     let has_key = |id: &str| stored_keys.iter().any(|k| k == id);
     let out = portable::export(&cfg, None, &has_key, "android");
     ConfigFileExport {

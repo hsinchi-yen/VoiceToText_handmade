@@ -56,6 +56,24 @@ pub fn translate(text: String, service_id: String) -> Result<String, FfiError> {
     services::runtime()?.block_on(registry.translate(&text, &service_id))
 }
 
+/// Light polish (punctuation, filler words, small fixes; `v2c_core::prompts::polish` with an
+/// empty vocabulary) with the given LLM service (the LAN Qwen or a cloud one). The timeout
+/// scales with the length like the desktop (3000 ms plus 10 ms per character beyond 60, at most
+/// 8000 ms); the result is already Taiwan Traditional. Any error means "use [`strip_fillers`]
+/// instead"; the dictated text is never lost. Cloud services need `CloudUse::Polish` in `uses`.
+#[uniffi::export]
+pub fn polish(text: String, service_id: String) -> Result<String, FfiError> {
+    let registry = services::registry_for(&service_id)?;
+    services::runtime()?.block_on(registry.polish(&text, &service_id))
+}
+
+/// Rule-based removal of Chinese and English filler words (嗯、呃、um…), the desktop fallback
+/// when polish is unavailable. Pure, no network; a sentence that is only a filler is kept.
+#[uniffi::export]
+pub fn strip_fillers(text: String) -> String {
+    v2c_core::postprocess::fillers::strip_fillers(&text)
+}
+
 /// Replaces the user's cloud services (the previous cloud set, never the LAN ones) and keeps
 /// their API keys in memory only. `keys` maps service id to key; a missing key makes the
 /// service answer `Unauthorized` (custom endpoints may run without one).
@@ -89,25 +107,30 @@ pub fn parse_config_file(
     config_file::preview(&text, &current, &stored_keys)
 }
 
-/// The phone's cloud services as portable file text (no keys, no vocabulary, no polish).
-/// `asr_id` / `translate_id` name the services used for recognition / translation.
+/// The phone's cloud services as portable file text (no keys, no vocabulary).
+/// `asr_id` / `translate_id` / `polish_id` name the cloud services used for recognition /
+/// translation / polish (`None` leaves that purpose out of the file).
 #[uniffi::export]
 pub fn export_config_file(
     services: Vec<CloudServiceConfig>,
     asr_id: Option<String>,
     translate_id: Option<String>,
+    polish_id: Option<String>,
     stored_keys: Vec<String>,
 ) -> ConfigFileExport {
     config_file::export(
         &services,
-        asr_id.as_deref(),
-        translate_id.as_deref(),
+        config_file::RouteIds {
+            asr: asr_id.as_deref(),
+            translate: translate_id.as_deref(),
+            polish: polish_id.as_deref(),
+        },
         &stored_keys,
     )
 }
 
-/// Checks one configured service: recognition sends a generated 1 s tone, translation a fixed
-/// sentence. On success `error` is `None` and `latency_ms` is the round trip; on failure
+/// Checks one configured service: recognition sends a generated 1 s tone, translation and
+/// polish a fixed sentence. On success `error` is `None` and `latency_ms` is the round trip; on failure
 /// `error` is the code (`Unauthorized` bad key, `RateLimited` quota / rate limit,
 /// `Unreachable` network, `Unsupported` endpoint without audio, `Timeout`).
 #[uniffi::export]
@@ -132,6 +155,12 @@ pub fn test_connection(service_id: String, purpose: CloudUse) -> TestResult {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn strip_fillers_matches_the_core_rules() {
+        assert_eq!(strip_fillers("嗯，我們走吧。".into()), "我們走吧。");
+        assert_eq!(strip_fillers("嗯。".into()), "嗯。");
+    }
 
     #[test]
     fn to_zh_tw_converts_and_keeps_traditional() {
@@ -173,7 +202,7 @@ mod tests {
             model: "m".into(),
             asr_model: Some("am".into()),
             base_url: Some(base.into()),
-            uses: vec![CloudUse::Asr, CloudUse::Translate],
+            uses: vec![CloudUse::Asr, CloudUse::Translate, CloudUse::Polish],
             asr_timeout_ms: None,
         }
     }
@@ -213,7 +242,18 @@ mod tests {
             "cloud"
         );
         assert_eq!(translate("你好".into(), "cloud-1".into()).unwrap(), "Hi.");
+        assert_eq!(polish("嗯你好".into(), "cloud-1".into()).unwrap(), "Hi.");
+        assert_eq!(
+            polish(" ".into(), "cloud-1".into()).unwrap_err(),
+            FfiError::EmptyText
+        );
+        assert_eq!(
+            polish("你好".into(), "missing".into()).unwrap_err(),
+            FfiError::UnknownService
+        );
         let t = test_connection("cloud-1".into(), CloudUse::Translate);
+        assert_eq!(t.error, None);
+        let t = test_connection("cloud-1".into(), CloudUse::Polish);
         assert_eq!(t.error, None);
         assert_eq!(
             test_connection("nope".into(), CloudUse::Asr).error,
