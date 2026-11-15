@@ -112,8 +112,8 @@
 | `open_ai_compat` 的 HTTPS 端點 | 套用 | 套用 | 套用 |
 | `open_ai_compat` 的 HTTP 區網端點 | 套用 | 套用 | 略過（手機只允許 HTTPS） |
 | 與內建區網服務相同 id 的服務 | 更新 | 更新 | 略過（標示「已內建」） |
-| `route.asr`、`route.translate` | 套用 | 套用 | 套用（成為該服務的用途） |
-| `route.polish` | 套用 | 套用 | 忽略（手機沒有潤飾） |
+| `route.asr`、`route.polish`、`route.translate` | 套用 | 套用 | 套用：指到的服務成為該用途的雲端服務（「自動」連不到公司網路時改用它；原本指定某個雲端服務的改成它；「區網 Qwen」維持）。潤飾開關不在檔案裡，不會被打開 |
+| `route.*` 指到 `local` | 套用 | 套用 | 不動（手機沒有本機 LM Studio） |
 | `cloud_fallback_to_local` | 套用 | 套用 | 忽略 |
 | `[vocabulary]` | 套用 | 套用 | 忽略（手機沒有詞庫） |
 | 其他區段 | 忽略 | 忽略 | 忽略 |

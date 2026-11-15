@@ -25,6 +25,17 @@ use v2c_core::V2cError;
 /// of 3000 ms.
 const TRANSLATE_TIMEOUT_MS: u64 = 8000;
 
+/// Polish timeout for a transcript of `chars` characters: the desktop cloud LLM budget
+/// (`timeouts.llm_cloud_ms`, 3000 ms) scaled with the length like the desktop pipeline
+/// ([`v2c_core::pipeline::scaled_polish_timeout_ms`]), capped at [`TRANSLATE_TIMEOUT_MS`].
+pub(crate) fn polish_timeout_ms(chars: usize) -> u64 {
+    v2c_core::pipeline::scaled_polish_timeout_ms(
+        TimeoutConfig::default().llm_cloud_ms,
+        chars,
+        TRANSLATE_TIMEOUT_MS,
+    )
+}
+
 /// Error codes only: never a message, never user text or keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiError {
@@ -122,6 +133,8 @@ impl CloudProvider {
 pub enum CloudUse {
     Asr,
     Translate,
+    /// Light polish of a dictated sentence (same text model as translation).
+    Polish,
 }
 
 /// One user-configured cloud service. The API key travels separately in
@@ -380,6 +393,9 @@ impl Registry {
             CloudUse::Translate => {
                 self.translate(TEST_SENTENCE, service_id).await?;
             }
+            CloudUse::Polish => {
+                self.polish(TEST_SENTENCE, service_id).await?;
+            }
         }
         Ok(started.elapsed().as_millis() as u64)
     }
@@ -440,6 +456,35 @@ impl Registry {
             .complete(&prompts::translate(&[]), &prompts::wrap_transcript(text))
             .await
             .map_err(FfiError::from)?;
+        let out = to_zh_tw(out.trim());
+        if out.is_empty() {
+            return Err(FfiError::BadResponse);
+        }
+        Ok(out)
+    }
+
+    /// Light polish (`prompts::polish` with an empty vocabulary) with the given LLM service. The
+    /// timeout scales with the length ([`polish_timeout_ms`]); the result is converted to
+    /// Taiwan Traditional. Blank output is `BadResponse`. The caller falls back to rule-based
+    /// filler removal on any error.
+    pub(crate) async fn polish(&self, text: &str, service_id: &str) -> Result<String, FfiError> {
+        if text.trim().is_empty() {
+            return Err(FfiError::EmptyText);
+        }
+        let svc = self.service(service_id)?;
+        self.check_use(svc, CloudUse::Polish)?;
+        let limit = Duration::from_millis(polish_timeout_ms(text.chars().count()));
+        let llm: Box<dyn LlmProvider> =
+            build_cloud_llm(svc, &self.keys, &self.http, limit, Stage::Polish)
+                .map_err(FfiError::from)?
+                .ok_or(FfiError::Unsupported)?;
+        let out = tokio::time::timeout(
+            limit,
+            llm.complete(&prompts::polish(&[]), &prompts::wrap_transcript(text)),
+        )
+        .await
+        .map_err(|_| FfiError::Timeout)?
+        .map_err(FfiError::from)?;
         let out = to_zh_tw(out.trim());
         if out.is_empty() {
             return Err(FfiError::BadResponse);
@@ -710,6 +755,65 @@ mod tests {
                 .unwrap();
             assert_eq!(out, "Good morning.");
         });
+    }
+
+    #[test]
+    fn polish_returns_converted_llm_text() {
+        with_server(|server, rt| {
+            rt.block_on(
+                Mock::given(method("POST"))
+                    .and(path("/v1/chat/completions"))
+                    .and(wiremock::matchers::body_string_contains("逐字稿"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "choices": [{ "message": { "role": "assistant", "content": " 软件很好。 " } }]
+                    })))
+                    .expect(1)
+                    .mount(server),
+            );
+            let r = mock_registry(&server.uri(), None);
+            let out = runtime()
+                .unwrap()
+                .block_on(r.polish("嗯軟體很好", "t-llm"))
+                .unwrap();
+            assert_eq!(out, "軟體很好。");
+            // Blank input makes no request; an ASR-only service cannot polish.
+            let rt2 = runtime().unwrap();
+            assert_eq!(
+                rt2.block_on(r.polish("  ", "t-llm")).unwrap_err(),
+                FfiError::EmptyText
+            );
+            assert_eq!(
+                rt2.block_on(r.polish("你好", "t-asr")).unwrap_err(),
+                FfiError::Unsupported
+            );
+        });
+    }
+
+    #[test]
+    fn polish_blank_answer_is_a_bad_response() {
+        with_server(|server, rt| {
+            rt.block_on(
+                Mock::given(method("POST"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "choices": [{ "message": { "role": "assistant", "content": "  " } }]
+                    })))
+                    .mount(server),
+            );
+            let r = mock_registry(&server.uri(), None);
+            let e = runtime()
+                .unwrap()
+                .block_on(r.polish("你好", "t-llm"))
+                .unwrap_err();
+            assert_eq!(e, FfiError::BadResponse);
+        });
+    }
+
+    #[test]
+    fn polish_timeout_scales_with_length_like_the_desktop() {
+        assert_eq!(polish_timeout_ms(0), 3000);
+        assert_eq!(polish_timeout_ms(60), 3000);
+        assert_eq!(polish_timeout_ms(160), 4000);
+        assert_eq!(polish_timeout_ms(100_000), TRANSLATE_TIMEOUT_MS);
     }
 
     #[test]
@@ -1033,9 +1137,13 @@ mod cloud_tests {
             keys("t", "sk-1"),
         )
         .unwrap();
-        // Not set up for recognition.
+        // Not set up for recognition or polish.
         assert_eq!(
             run(r.transcribe(vec![9; PCM], 16000, "t")).unwrap_err(),
+            FfiError::Unsupported
+        );
+        assert_eq!(
+            run(r.polish("你好", "t")).unwrap_err(),
             FfiError::Unsupported
         );
         // Official API without a key: no request is made.

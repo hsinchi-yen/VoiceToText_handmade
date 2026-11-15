@@ -277,3 +277,18 @@
 - [x] 文件：`v2cplan.md`、`tasks/plan.md` 第 8 節、`docs/android-install.md`
 - [x] 獨立審查 agent 審 diff：APPROVE；兩個小問題已修（只勾雲端後刪掉雲端，「自動」保持勾選；齒輪加 `FLAG_ACTIVITY_CLEAR_TOP`，App 在背景也會捲到）＋測試，共 249 項單元測試、lint 0 錯誤
 - [x] 🧑 實機試用（2026-11-14，Samsung SM-S9180 安裝 debug APK `releases/v2c_android-slim_debug.apk`）：你確認「看起來沒有問題」，核准合併；細項仍可對照 `tasks/human-checklist.md`「Android 鍵盤極簡化」
+
+## Android 潤飾＋「各用途由誰處理」（2026-11-15，分支 `t2.x-android-routes`）
+> 計畫：`~/.claude/plans/android-routes-polish.md`（你 2026-11-15 核准）。手機加入潤飾（預設關），App 分「設定」「服務」兩個分頁，用途改在「各用途由誰處理」指定，鍵盤來源標籤＝App 語音辨識下拉選單。
+- [x] FFI（`crates/v2c-ffi`，不改 `v2c-core` 公開介面）：`polish(text, service_id)`（核心潤飾提示詞、空詞庫，逾時同桌面 `scaled_polish_timeout_ms`：3000 ms 起、上限 8000 ms）、`strip_fillers(text)`、`CloudUse::Polish`（`test_connection` 支援）；`export_config_file` 加 `polish_id`、`ConfigFilePreview` 加 `polish_service`；新測試
+- [x] 路由 `RoutePrefs`（`v2c_routes`：`asr_cloud`、`polish_on`、`polish`、`polish_cloud`、`translate`、`translate_cloud`）＋純邏輯 `RouteLogic`（解析、遷移、新增服務自動設為備援、移除服務時清理、語音辨識下拉＝鍵盤標籤、卡片摘要、匯入）＋單元測試
+- [x] 遷移：第一次啟動由舊版 `uses` 推出各用途的雲端服務，中翻英設「自動」，行為不變；服務不再存 `uses`，送進 FFI 的是服務能做的全部用途
+- [x] 潤飾：辨識後（語音輸入鍵）FFI 潤飾 → 失敗／逾時／沒有服務時規則式去贅字＋`to_zh_tw`；中翻英不經潤飾；日誌只記長度、毫秒、服務種類、錯誤碼
+- [x] 中翻英依路由：自動／只用區網 Qwen／指定雲端（公司網路內也用）；不可用時說明原因；翻譯鍵燈號依路由
+- [x] App 兩個分頁：設定（已可使用、一般＝潤飾開關、各用途由誰處理、鍵盤來源、試用、更多）；服務（目前使用中＝即時、雲端服務卡片拿掉「用於」勾選框，摘要由路由推導，新增服務的一行提示）
+- [x] 組態檔：手機匯入套用 `route.polish` 與各用途的雲端服務、匯出寫出 `polish`
+- [x] 文件：`v2cplan.md`、`tasks/plan.md` 第 8（新增 8.4）與 14 節、`docs/android-install.md`、`docs/config-file.md`、`crates/v2c-ffi/ANDROID.md`
+- [x] 驗證：`cargo test --workspace`、clippy、fmt；Android `assembleDebug lint testDebugUnitTest --rerun-tasks`（282 項單元測試，原 249 項）
+- [ ] 獨立審查（只給 diff＋計畫）
+- [ ] 🧑 合併前核准：`v2c-ffi` 介面變更（`polish`、`strip_fillers`、`CloudUse::Polish`、`export_config_file` 多 `polish_id`、`ConfigFilePreview.polish_service`）
+- [ ] 🧑 實機試用：見 `tasks/human-checklist.md`「Android 潤飾與各用途由誰處理」

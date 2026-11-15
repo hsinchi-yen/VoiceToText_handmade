@@ -21,10 +21,10 @@ import app.v2c.ime.asr.Finished
 import app.v2c.ime.asr.Prepared
 import app.v2c.ime.asr.RecognitionRouter
 import app.v2c.ime.asr.VoiceMode
-import app.v2c.ime.cloud.CloudRouting
 import app.v2c.ime.ffi.AsrSource
 import app.v2c.ime.ffi.LanSite
 import app.v2c.ime.recorder.PcmRecorder
+import app.v2c.ime.route.Polisher
 import app.v2c.ime.translate.Translator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +47,8 @@ enum class ErrorKind(@StringRes val message: Int) {
     CLOUD_NOT_READY(R.string.error_cloud_not_ready),
     CLOUD_FAILED(R.string.error_cloud_failed),
     NEEDS_LAN(R.string.error_needs_lan),
+    TRANSLATE_LAN_ONLY(R.string.error_translate_lan_only),
+    TRANSLATE_CLOUD_NOT_READY(R.string.error_translate_cloud_not_ready),
     TRANSLATE_FAILED(R.string.error_translate_failed),
 }
 
@@ -69,7 +71,7 @@ class VoiceSession(
     private val router: RecognitionRouter,
     private val recorder: PcmRecorder,
     private val translator: Translator,
-    private val cloud: CloudRouting = CloudRouting.None,
+    private val polisher: Polisher? = null,
     private val onPlanChanged: () -> Unit = {},
     private val onText: (String) -> Unit,
 ) {
@@ -94,14 +96,15 @@ class VoiceSession(
     var lan: LanSite by mutableStateOf(LanSite.UNREACHABLE)
         private set
 
-    /** Bumped when cloud readiness may have changed, so the translate key recomposes. */
+    /** Bumped when cloud readiness or the routes may have changed, so the translate key recomposes. */
     private var cloudVersion by mutableIntStateOf(0)
 
-    /** The key works on a company LAN (Qwen) or with a ready cloud translation service. */
+    /** The key works when the translation route has a service now (LAN Qwen or a ready cloud one). */
     val translateEnabled: Boolean
         get() {
             cloudVersion // read for recomposition
-            return lan != LanSite.UNREACHABLE || cloud.translateReady()
+            lan // read for recomposition (the router reads the detector's cache)
+            return translator.keyState().enabled
         }
 
     fun onLanChanged(site: LanSite) {
@@ -133,9 +136,13 @@ class VoiceSession(
 
     private fun press(mode: VoiceMode) {
         val idle = state !is VoiceUiState.Recording && state !is VoiceUiState.Recognizing
-        if (idle && mode == VoiceMode.TRANSLATE && !translateEnabled) {
-            fail(ErrorKind.NEEDS_LAN)
-            return
+        if (idle && mode == VoiceMode.TRANSLATE) {
+            // The translation route has no service now: say why (needs the LAN, LAN-only, cloud not ready).
+            val blocked = translator.unavailable()
+            if (blocked != null) {
+                fail(ErrorMapping.forTranslate(blocked))
+                return
+            }
         }
         val action = detector.onPress(SystemClock.uptimeMillis())
         if (action == TapHoldDetector.Action.START) activeMode = mode
@@ -235,7 +242,8 @@ class VoiceSession(
         job?.cancel()
         job = scope.launch {
             val finished = withContext(Dispatchers.IO) {
-                ErrorMapping.finish(router.recognizePcm(p, pcm), mode, translator)
+                // Polish (dictation, when on) runs here too; the orb keeps showing "recognizing".
+                ErrorMapping.finish(router.recognizePcm(p, pcm), mode, translator, polisher)
             }
             deliver(finished)
         }
@@ -345,7 +353,7 @@ class VoiceSession(
                 job?.cancel()
                 job = scope.launch {
                     val finished = withContext(Dispatchers.IO) {
-                        ErrorMapping.finish(router.finishSystemText(text), mode, translator)
+                        ErrorMapping.finish(router.finishSystemText(text), mode, translator, polisher)
                     }
                     deliver(finished)
                 }

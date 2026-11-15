@@ -4,6 +4,7 @@ import app.v2c.ime.FakeCipher
 import app.v2c.ime.FakeFfi
 import app.v2c.ime.ListLog
 import app.v2c.ime.ffi.CloudUse
+import app.v2c.ime.route.InMemoryRoutePrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,18 +18,20 @@ class CloudRuntimeTest {
     private val ffi = FakeFfi()
     private val log = ListLog()
     private var validated = true
-    private val runtime = CloudRuntime(repo, ffi, { validated }, log)
+    private val routes = InMemoryRoutePrefs(asrCloud = "cloud-gemini")
+    private val runtime = CloudRuntime(repo, ffi, { validated }, log, routes)
 
-    private fun configureGemini(uses: Set<CloudUse> = setOf(CloudUse.ASR, CloudUse.TRANSLATE)) =
-        repo.save(CloudServiceSettings.suggested(CloudKind.GEMINI).copy(uses = uses), "AIzaSECRETKEY1234")
+    private fun configureGemini() =
+        repo.save(CloudServiceSettings.suggested(CloudKind.GEMINI), "AIzaSECRETKEY1234")
 
     @Test
     fun nothingConfiguredIsNotReadyAndNeverCallsTheFfi() {
         assertTrue(runtime.reload())
         assertFalse(runtime.asrConfigured)
         assertFalse(runtime.asrReady())
-        assertFalse(runtime.translateReady())
+        assertFalse(runtime.llmReady("cloud-gemini"))
         assertNull(runtime.asrServiceId())
+        assertNull(runtime.label("cloud-gemini"))
         assertTrue(ffi.cloudSets.isEmpty())
     }
 
@@ -40,12 +43,14 @@ class CloudRuntimeTest {
         assertTrue(runtime.asrReady())
         assertEquals("cloud-gemini", runtime.asrServiceId())
         assertEquals("Gemini", runtime.asrLabel())
-        assertTrue(runtime.translateReady())
+        assertEquals("Gemini", runtime.label("cloud-gemini"))
+        assertTrue(runtime.llmReady("cloud-gemini"))
+        assertFalse(runtime.llmReady("cloud-claude"))
 
         validated = false
         assertTrue(runtime.asrConfigured) // still configured, just not usable now
         assertFalse(runtime.asrReady())
-        assertFalse(runtime.translateReady())
+        assertFalse(runtime.llmReady("cloud-gemini"))
 
         validated = true
         cipher.broken = true // the key can no longer be decrypted
@@ -55,21 +60,43 @@ class CloudRuntimeTest {
     }
 
     @Test
+    fun recognitionFollowsTheRouteNotTheFirstService() {
+        configureGemini()
+        repo.save(CloudServiceSettings.suggested(CloudKind.OPENAI), "sk-openai-0001")
+        runtime.reload()
+        assertEquals("cloud-gemini", runtime.asrServiceId())
+        routes.asrCloud = "cloud-openai" // read live, no reload needed
+        assertEquals("cloud-openai", runtime.asrServiceId())
+        routes.asrCloud = null
+        assertFalse(runtime.asrConfigured)
+        assertNull(runtime.asrServiceId())
+        // Claude cannot recognise: a route to it is not a recognition service.
+        repo.save(CloudServiceSettings.suggested(CloudKind.CLAUDE), "claude-key")
+        runtime.reload()
+        routes.asrCloud = "cloud-claude"
+        assertFalse(runtime.asrConfigured)
+        assertTrue(runtime.llmReady("cloud-claude"))
+    }
+
+    @Test
     fun aFailedFfiLoadMeansNotReady() {
         configureGemini()
         ffi.setCloudFails = true
         assertFalse(runtime.reload())
         assertFalse(runtime.asrReady())
+        assertFalse(runtime.llmReady("cloud-gemini"))
         assertTrue(log.lines.any { it.contains("failed") })
     }
 
     @Test
-    fun reloadHandsServicesAndKeysToTheFfi() {
-        configureGemini(setOf(CloudUse.ASR))
+    fun reloadHandsEveryCapabilityAndTheKeysToTheFfi() {
+        configureGemini()
+        repo.save(CloudServiceSettings.suggested(CloudKind.CLAUDE), "claude-key")
         runtime.reload()
         val (services, sentKeys) = ffi.cloudSets.single()
-        assertEquals(listOf("cloud-gemini"), services.map { it.id })
-        assertEquals(listOf(CloudUse.ASR), services.single().uses)
+        assertEquals(listOf("cloud-gemini", "cloud-claude"), services.map { it.id })
+        assertEquals(listOf(CloudUse.ASR, CloudUse.TRANSLATE, CloudUse.POLISH), services[0].uses)
+        assertEquals(listOf(CloudUse.TRANSLATE, CloudUse.POLISH), services[1].uses)
         assertEquals("AIzaSECRETKEY1234", sentKeys["cloud-gemini"])
     }
 
@@ -99,7 +126,7 @@ class CloudRuntimeTest {
             override fun put(key: String, value: String) = Unit
             override fun remove(key: String) = Unit
         }
-        val broken = CloudRuntime(CloudRepository(badStore, CloudKeyVault(keys, cipher)), ffi, { true }, log)
+        val broken = CloudRuntime(CloudRepository(badStore, CloudKeyVault(keys, cipher)), ffi, { true }, log, routes)
         assertFalse(broken.reload())
         assertFalse(broken.asrReady())
     }

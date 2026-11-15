@@ -41,8 +41,8 @@ data class AsrPlan(
 /** Cloud provider (mirror of `CloudProvider`). */
 enum class CloudProvider { GEMINI, OPENAI, CLAUDE, CUSTOM }
 
-/** What a cloud service is used for (mirror of `CloudUse`). */
-enum class CloudUse { ASR, TRANSLATE }
+/** What a cloud service may be used for (mirror of `CloudUse`). */
+enum class CloudUse { ASR, TRANSLATE, POLISH }
 
 /** One cloud service (mirror of `CloudServiceConfig`). The API key travels separately. */
 data class CloudServiceConfig(
@@ -86,6 +86,8 @@ data class ConfigFilePreview(
     val asrService: String?,
     val translateService: String?,
     val ignored: List<String>,
+    /** Phone id the file's `route.polish` names (cloud polish service), if any. */
+    val polishService: String? = null,
 )
 
 /** Mirror of `ConfigFileExport`. */
@@ -140,11 +142,15 @@ interface V2cFfi {
      */
     fun parseConfigFile(text: String, current: List<CloudServiceConfig>, storedKeys: List<String>): ConfigFilePreview
 
-    /** The phone's cloud services as portable file text (no keys, no vocabulary, no polish). */
+    /**
+     * The phone's cloud services as portable file text (no keys, no vocabulary). The ids name the
+     * cloud service of each purpose; null leaves that purpose out of the file.
+     */
     fun exportConfigFile(
         services: List<CloudServiceConfig>,
         asrId: String?,
         translateId: String?,
+        polishId: String?,
         storedKeys: List<String>,
     ): ConfigFileExport
 
@@ -155,6 +161,12 @@ interface V2cFfi {
     fun transcribePcm(pcmLe: ByteArray, rate: Int, serviceId: String): String
 
     fun translate(text: String, serviceId: String): String
+
+    /** Light polish with an LLM service (LAN Qwen or cloud); the result is already zh-TW. */
+    fun polish(text: String, serviceId: String): String
+
+    /** Rule-based filler removal (the polish fallback). Pure, no network. */
+    fun stripFillers(text: String): String
 
     fun toZhTw(text: String): String
 }

@@ -90,6 +90,7 @@ class UniffiV2cFfi : V2cFfi {
             asrService = p.asrService,
             translateService = p.translateService,
             ignored = p.ignored,
+            polishService = p.polishService,
         )
     }
 
@@ -97,9 +98,10 @@ class UniffiV2cFfi : V2cFfi {
         services: List<CloudServiceConfig>,
         asrId: String?,
         translateId: String?,
+        polishId: String?,
         storedKeys: List<String>,
     ): ConfigFileExport = guard {
-        val e = uniffi.v2c_ffi.exportConfigFile(services.map { it.toFfi() }, asrId, translateId, storedKeys)
+        val e = uniffi.v2c_ffi.exportConfigFile(services.map { it.toFfi() }, asrId, translateId, polishId, storedKeys)
         ConfigFileExport(e.text, e.skipped)
     }
 
@@ -114,6 +116,12 @@ class UniffiV2cFfi : V2cFfi {
     override fun translate(text: String, serviceId: String): String = guard {
         uniffi.v2c_ffi.translate(text, serviceId)
     }
+
+    override fun polish(text: String, serviceId: String): String = guard {
+        uniffi.v2c_ffi.polish(text, serviceId)
+    }
+
+    override fun stripFillers(text: String): String = guard { uniffi.v2c_ffi.stripFillers(text) }
 
     override fun toZhTw(text: String): String = guard { uniffi.v2c_ffi.toZhTw(text) }
 
@@ -208,7 +216,13 @@ class UniffiV2cFfi : V2cFfi {
         model = model,
         asrModel = asrModel,
         baseUrl = baseUrl,
-        uses = uses.map { if (it == FCloudUse.ASR) CloudUse.ASR else CloudUse.TRANSLATE },
+        uses = uses.map {
+            when (it) {
+                FCloudUse.ASR -> CloudUse.ASR
+                FCloudUse.TRANSLATE -> CloudUse.TRANSLATE
+                FCloudUse.POLISH -> CloudUse.POLISH
+            }
+        },
         asrTimeoutMs = asrTimeoutMs?.toLong(),
     )
 
@@ -222,5 +236,6 @@ class UniffiV2cFfi : V2cFfi {
     private fun CloudUse.toFfi(): FCloudUse = when (this) {
         CloudUse.ASR -> FCloudUse.ASR
         CloudUse.TRANSLATE -> FCloudUse.TRANSLATE
+        CloudUse.POLISH -> FCloudUse.POLISH
     }
 }

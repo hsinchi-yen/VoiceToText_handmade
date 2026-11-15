@@ -148,6 +148,8 @@ val services = withContext(Dispatchers.IO) { loadLanServices(tn, rd) } // once, 
 | `lanServiceId(lan, source)` | `Lan.Tn` + `AsrSource.LanTea` -> `"tn-tea-asr"` |
 | `transcribePcm(pcmLe: ByteArray, rate: UInt, serviceId)` | 16 kHz mono PCM, 16-bit little-endian bytes (an odd length throws `InvalidAudio`); returns the raw transcript |
 | `translate(text, serviceId)` | Qwen service id, e.g. `"tn-qwen"` / `"rd-qwen"`; blank text throws `EmptyText` without a request. Timeout is a fixed 8000 ms, deliberately longer than the desktop `llm_cloud_ms` default of 3000 ms (27B model, no settings page) |
+| `polish(text, serviceId)` | (2026-11-15) light polish with a LAN Qwen or cloud service: `v2c_core::prompts::polish` with an empty vocabulary, transcript wrapped like the desktop. Timeout scales with the length like the desktop `scaled_polish_timeout_ms`: 3000 ms (the desktop `llm_cloud_ms` default) plus 10 ms per character beyond 60, capped at 8000 ms. Returns Taiwan Traditional text; blank answer is `BadResponse`, blank input `EmptyText`. Kotlin treats any error as "use `stripFillers`" and never loses the sentence |
+| `stripFillers(text)` | (2026-11-15) pure rule-based filler removal (`v2c_core::postprocess::fillers::strip_fillers`), the polish fallback; Kotlin runs `toZhTw` on its result |
 
 Errors arrive as `FfiException` subclasses (codes only, no text).
 
@@ -178,8 +180,8 @@ if (r.error == null) show("${r.latencyMs} ms") else show(r.error)  // FfiExcepti
 | Kotlin | Notes |
 |--------|-------|
 | `setCloudServices(services, keys)` | `FfiException.Config` for an empty/duplicate id, an id with leading/trailing whitespace (rejected, not trimmed), an id that is a LAN id, `asrTimeoutMs = 0`, `CUSTOM` without `baseUrl`, or a non-HTTPS `baseUrl` (loopback HTTP is allowed); on failure nothing changes. Empty list clears the cloud services |
-| `testConnection(serviceId, purpose)` | returns `TestResult(latencyMs: ULong, error: FfiException?)` (not thrown). ASR sends a generated 1 s tone, translate sends a fixed sentence. Codes: `Unauthorized` (bad key, also a missing key), `RateLimited` (HTTP 429, which includes out-of-quota), `Unreachable` (network), `Unsupported` (endpoint without audio / 404; Claude + ASR), `Timeout`, `Server`, `BadResponse` |
-| `transcribePcm` / `translate` with a cloud id | `Unsupported` if the service is not set up for that purpose (`uses`) or is Claude + ASR; `Unauthorized` if an official provider has no key. Timeouts: recognition uses the service's `asrTimeoutMs` (default: the global cloud ASR timeout), translation 8000 ms. No redirects are followed |
+| `testConnection(serviceId, purpose)` | returns `TestResult(latencyMs: ULong, error: FfiException?)` (not thrown). ASR sends a generated 1 s tone, translate and polish (`CloudUse.POLISH`, 2026-11-15) send a fixed sentence. Codes: `Unauthorized` (bad key, also a missing key), `RateLimited` (HTTP 429, which includes out-of-quota), `Unreachable` (network), `Unsupported` (endpoint without audio / 404; Claude + ASR), `Timeout`, `Server`, `BadResponse` |
+| `transcribePcm` / `translate` / `polish` with a cloud id | `Unsupported` if the service is not set up for that purpose (`uses`; since 2026-11-15 the app sends every capability of a service — `ASR` with a speech model, `TRANSLATE` + `POLISH` with a text model — and its routes, `RoutePrefs`, decide which service serves which purpose) or is Claude + ASR; `Unauthorized` if an official provider has no key. Timeouts: recognition uses the service's `asrTimeoutMs` (default: the global cloud ASR timeout), translation 8000 ms. No redirects are followed |
 | `chooseAsr(lan, cloudReady, systemAvailable, localModelReady, pick)` | new `cloudReady` (service set up + key readable + `NET_CAPABILITY_VALIDATED`), `AsrPick.CLOUD`, `AsrSource.CLOUD`, `AsrHint.CLOUD_NOT_READY` (forced cloud but not ready: no silent switch). `AsrPlan` gained `fallback2`: LAN -> `fallback = CLOUD`, `fallback2 = LOCAL` (each only when available; same PCM). `retrySpeak` is true when `fallback` is `NONE` |
 
 `translate` / `transcribePcm` throw `NotLoaded` for an id that is not a cloud id until
@@ -197,13 +199,14 @@ rules are `v2c_core::portable` (`docs/config-file.md`); the phone mapping is in
 | Kotlin | Notes |
 |--------|-------|
 | `parseConfigFile(text, current, storedKeys)` -> `ConfigFilePreview` | `current` = the phone's `CloudServiceConfig`s, `storedKeys` = ids that have a stored key (for `plan_merge`'s `has_key`; the phone has no vocabulary, so it passes an empty one). A bad file is not an exception: `errorCode` (`portable` code such as `unknown_kind`, `format_too_new`, `too_large`) and `errorLine`, everything else empty. Never contains file content |
-| `exportConfigFile(services, asrId, translateId, storedKeys)` -> `ConfigFileExport(text, skipped)` | `portable::export` with `vocab = None`, `from = "android"`. Never writes keys. `[route]` lines that stay `local` and `polish` / `cloud_fallback_to_local` are removed, so importing a phone file on the desktop does not reset those settings. `skipped` = ids that would not pass `parse` (e.g. Custom without `base_url`) |
+| `exportConfigFile(services, asrId, translateId, polishId, storedKeys)` -> `ConfigFileExport(text, skipped)` | `portable::export` with `vocab = None`, `from = "android"`. Never writes keys. The ids are each purpose's cloud service (`polishId` added 2026-11-15; null = none). `[route]` lines that stay `local` and `cloud_fallback_to_local` are removed, so importing a phone file on the desktop does not reset those settings. `skipped` = ids that would not pass `parse` (e.g. Custom without `base_url`) |
 
 `ConfigFilePreview`: `services: List<ImportedService>` (`sourceId` = id in the file, `config` with the
 phone id, `status` ADDED / UPDATED / UNCHANGED, `needsKey`, `dropOldKey`), `skipped: List<SkippedService>`
-(`BUILTIN`, `HTTP_ENDPOINT`, `OFFICIAL_BASE_URL`, `DUPLICATE_PROVIDER`), `asrService` / `translateService`
-(phone ids), `ignored` (names only: unknown sections and fields, `route.polish`, `vocabulary`,
-`preset.default_keys`, `route.asr` / `route.translate` whose service was skipped), `title`, `exportedFrom`.
+(`BUILTIN`, `HTTP_ENDPOINT`, `OFFICIAL_BASE_URL`, `DUPLICATE_PROVIDER`), `asrService` / `translateService` /
+`polishService` (phone ids; `polishService` added 2026-11-15), `ignored` (names only: unknown sections
+and fields, `vocabulary`, `preset.default_keys`, `route.asr` / `route.translate` / `route.polish` whose
+service was skipped), `title`, `exportedFrom`.
 
 Mapping from the file onto the phone's fixed ids (`cloud-gemini`, `cloud-openai`, `cloud-claude`,
 `cloud-custom`; one service per provider):
@@ -212,14 +215,17 @@ Mapping from the file onto the phone's fixed ids (`cloud-gemini`, `cloud-openai`
    `base_url` (`HTTP_ENDPOINT`), an official kind with its own `base_url` (`OFFICIAL_BASE_URL`).
 2. Per provider (`gemini` -> `cloud-gemini`, `open_ai` -> `cloud-openai`, `claude` -> `cloud-claude`,
    `open_ai_compat` -> `cloud-custom`) one file service is kept: the one named by `route.asr`, else by
-   `route.translate`, else the first; the others are `DUPLICATE_PROVIDER`.
+   `route.translate`, else by `route.polish`, else the first; the others are `DUPLICATE_PROVIDER`.
 3. Models the file leaves out get `route::suggested_models` before comparing, so an identical service
    is `UNCHANGED`. Names are dropped (the phone has none). The key rules come from `plan_merge`: official
    providers always need a key; a Custom endpoint only when `needs_key` lists it; `default_keys` is not
    used on the phone; a changed endpoint sets `dropOldKey`.
-4. `route.asr` / `route.translate` set `config.uses` (ASR / TRANSLATE) of the kept service; `local` or a
-   skipped service sets nothing. Kotlin adds them to the existing uses (`CloudRepository.save` takes a
-   use away from the other services).
+4. `route.asr` / `route.translate` / `route.polish` set `asrService` / `translateService` /
+   `polishService` and `config.uses` (ASR / TRANSLATE / POLISH) of the kept service; `local` or a
+   skipped service sets nothing. Since 2026-11-15 Kotlin no longer stores uses per service: it makes the
+   named service that purpose's cloud service in its routes (`RouteLogic.applyImport`; an "auto" or
+   "LAN Qwen" route keeps its mode, a forced cloud route follows the file). The polish switch is not in
+   the file and is never turned on by an import.
 
 ## 6. Verification checklist
 

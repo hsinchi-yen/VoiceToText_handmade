@@ -67,6 +67,8 @@ fn desktop_export_is_classified() {
     // translate points at the skipped duplicate: not applied, listed.
     assert_eq!(p.translate_service, None);
     assert!(p.ignored.contains(&"route.translate".to_string()));
+    // polish points at an HTTP LAN endpoint (skipped): not applied, listed.
+    assert_eq!(p.polish_service, None);
     assert!(p.ignored.contains(&"route.polish".to_string()));
     assert!(p.ignored.contains(&"vocabulary".to_string()));
     let custom = find(&p, "cloud-custom");
@@ -80,6 +82,39 @@ fn desktop_export_is_classified() {
         "custom endpoints need a key only when the file says so"
     );
     assert!(find(&p, "cloud-openai").needs_key);
+}
+
+#[test]
+fn polish_route_becomes_the_polish_service() {
+    let text = "[v2c]\nformat = 1\n[route]\npolish = \"c\"\ntranslate = \"g\"\n\
+        [[cloud]]\nid = \"g\"\nkind = \"gemini\"\n[[cloud]]\nid = \"c\"\nkind = \"claude\"\n";
+    let p = preview(text, &[], &[]);
+    assert_eq!(p.error_code, None);
+    assert_eq!(p.polish_service.as_deref(), Some("cloud-claude"));
+    assert_eq!(p.translate_service.as_deref(), Some("cloud-gemini"));
+    assert_eq!(find(&p, "cloud-claude").config.uses, vec![CloudUse::Polish]);
+    assert_eq!(
+        find(&p, "cloud-gemini").config.uses,
+        vec![CloudUse::Translate]
+    );
+    assert!(p.ignored.is_empty());
+    // `local` polish names no service and is not reported as ignored.
+    let p = preview(
+        &text.replace("polish = \"c\"", "polish = \"local\""),
+        &[],
+        &[],
+    );
+    assert_eq!(p.polish_service, None);
+    assert!(p.ignored.is_empty());
+}
+
+#[test]
+fn duplicate_prefers_polish_route_after_asr_and_translate() {
+    let text = "[v2c]\nformat = 1\n[route]\npolish = \"b\"\n\
+        [[cloud]]\nid = \"a\"\nkind = \"gemini\"\n[[cloud]]\nid = \"b\"\nkind = \"gemini\"\n";
+    let p = preview(text, &[], &[]);
+    assert_eq!(p.services[0].source_id, "b");
+    assert_eq!(p.polish_service.as_deref(), Some("cloud-gemini"));
 }
 
 #[test]
@@ -194,8 +229,11 @@ fn export_reimports_and_has_no_keys() {
     let keys = vec!["cloud-gemini".to_string()];
     let e = export(
         &phone_services(),
-        Some("cloud-gemini"),
-        Some("cloud-gemini"),
+        RouteIds {
+            asr: Some("cloud-gemini"),
+            translate: Some("cloud-gemini"),
+            polish: None,
+        },
         &keys,
     );
     assert!(e.skipped.is_empty());
@@ -222,11 +260,29 @@ fn export_reimports_and_has_no_keys() {
 }
 
 #[test]
+fn export_writes_the_polish_service_and_reimports_it() {
+    let e = export(
+        &phone_services(),
+        RouteIds {
+            polish: Some("cloud-claude"),
+            ..RouteIds::default()
+        },
+        &[],
+    );
+    let file = portable::parse(&e.text).unwrap();
+    assert_eq!(file.route.polish.as_deref(), Some("cloud-claude"));
+    assert_eq!(file.route.asr, None, "local purposes stay out of the file");
+    assert_eq!(file.route.translate, None);
+    let p = preview(&e.text, &phone_services(), &[]);
+    assert_eq!(p.polish_service.as_deref(), Some("cloud-claude"));
+}
+
+#[test]
 fn export_without_uses_leaves_route_out() {
-    let e = export(&phone_services(), None, None, &[]);
+    let e = export(&phone_services(), RouteIds::default(), &[]);
     assert!(!e.text.contains("[route]"));
     assert!(portable::parse(&e.text).unwrap().route == portable::PortableRoute::default());
-    let e = export(&[], None, None, &[]);
+    let e = export(&[], RouteIds::default(), &[]);
     assert!(portable::parse(&e.text).unwrap().services.is_empty());
 }
 
@@ -234,7 +290,14 @@ fn export_without_uses_leaves_route_out() {
 fn export_skips_what_would_not_parse() {
     let mut bad = svc("cloud-custom", CloudProvider::Custom);
     bad.base_url = None;
-    let e = export(&[bad], Some("cloud-custom"), None, &[]);
+    let e = export(
+        &[bad],
+        RouteIds {
+            asr: Some("cloud-custom"),
+            ..RouteIds::default()
+        },
+        &[],
+    );
     assert_eq!(e.skipped, vec!["cloud-custom".to_string()]);
     assert!(portable::parse(&e.text).is_ok());
 }

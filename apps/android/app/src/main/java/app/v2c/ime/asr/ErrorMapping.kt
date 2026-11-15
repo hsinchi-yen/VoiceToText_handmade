@@ -2,6 +2,7 @@ package app.v2c.ime.asr
 
 import app.v2c.ime.ErrorKind
 import app.v2c.ime.ffi.AsrHint
+import app.v2c.ime.route.Polisher
 import app.v2c.ime.translate.TranslateFailure
 import app.v2c.ime.translate.TranslateResult
 import app.v2c.ime.translate.Translator
@@ -36,24 +37,32 @@ object ErrorMapping {
     }
 
     /**
-     * Turns a recognition result into text to commit. In [VoiceMode.TRANSLATE] the Chinese text is
-     * sent to the LAN Qwen first and only the English result is committed; a failed translation
-     * never commits the Chinese. Blocking; call on Dispatchers.IO.
+     * Turns a recognition result into text to commit. In [VoiceMode.DICTATE] the text goes through
+     * the optional [polisher] (which never fails). In [VoiceMode.TRANSLATE] the Chinese text goes
+     * to the translation route and only the English result is committed (never polished); a
+     * failed translation never commits the Chinese. Blocking; call on Dispatchers.IO.
      */
-    fun finish(result: RecognizeResult, mode: VoiceMode, translator: Translator): Finished = when (result) {
+    fun finish(
+        result: RecognizeResult,
+        mode: VoiceMode,
+        translator: Translator,
+        polisher: Polisher? = null,
+    ): Finished = when (result) {
         is RecognizeResult.Failure -> Finished.Error(forFailure(result.reason))
         is RecognizeResult.Text -> when (mode) {
-            VoiceMode.DICTATE -> Finished.Commit(result.text)
+            VoiceMode.DICTATE -> Finished.Commit(polisher?.polish(result.text) ?: result.text)
             VoiceMode.TRANSLATE -> when (val t = translator.translate(result.text)) {
                 is TranslateResult.Text -> Finished.Commit(t.text)
-                is TranslateResult.Failure -> Finished.Error(
-                    when (t.reason) {
-                        TranslateFailure.NEEDS_LAN -> ErrorKind.NEEDS_LAN
-                        TranslateFailure.EMPTY -> ErrorKind.NO_SPEECH
-                        TranslateFailure.FAILED -> ErrorKind.TRANSLATE_FAILED
-                    },
-                )
+                is TranslateResult.Failure -> Finished.Error(forTranslate(t.reason))
             }
         }
+    }
+
+    fun forTranslate(reason: TranslateFailure): ErrorKind = when (reason) {
+        TranslateFailure.NEEDS_LAN -> ErrorKind.NEEDS_LAN
+        TranslateFailure.LAN_ONLY -> ErrorKind.TRANSLATE_LAN_ONLY
+        TranslateFailure.CLOUD_NOT_READY -> ErrorKind.TRANSLATE_CLOUD_NOT_READY
+        TranslateFailure.EMPTY -> ErrorKind.NO_SPEECH
+        TranslateFailure.FAILED -> ErrorKind.TRANSLATE_FAILED
     }
 }

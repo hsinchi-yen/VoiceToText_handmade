@@ -10,7 +10,6 @@ import java.net.URI
 
 /** Why a draft cannot be saved or tested yet. */
 enum class DraftProblem(@StringRes val message: Int) {
-    NO_USE(R.string.cloud_problem_no_use),
     KEY_MISSING(R.string.cloud_problem_key),
     MODEL_MISSING(R.string.cloud_problem_model),
     BASE_URL_INVALID(R.string.cloud_problem_base_url),
@@ -22,28 +21,25 @@ data class UseTestResult(val use: CloudUse, val latencyMs: Long, val error: FfiE
 /** Pure rules of the cloud setup page (no Android UI), unit tested. */
 object CloudSetupLogic {
 
-    /** Claude cannot take audio, so it can only translate. */
-    fun allowedUses(kind: CloudKind): Set<CloudUse> =
-        if (kind.supportsAsr) setOf(CloudUse.ASR, CloudUse.TRANSLATE) else setOf(CloudUse.TRANSLATE)
-
-    fun normalizeUses(kind: CloudKind, uses: Set<CloudUse>): Set<CloudUse> = uses.intersect(allowedUses(kind))
-
     /**
      * First problem that stops the draft from being tested or saved, or null. [keyAvailable] is
-     * true when a key was typed or one is already stored.
+     * true when a key was typed or one is already stored. An official provider needs its text
+     * model; a custom endpoint needs at least one model (text or speech).
      */
-    fun validate(draft: CloudServiceSettings, keyAvailable: Boolean): DraftProblem? {
-        val uses = normalizeUses(draft.kind, draft.uses)
-        return when {
-            uses.isEmpty() -> DraftProblem.NO_USE
-            draft.kind.keyRequired && !keyAvailable -> DraftProblem.KEY_MISSING
-            CloudUse.TRANSLATE in uses && draft.model.isBlank() -> DraftProblem.MODEL_MISSING
-            CloudUse.ASR in uses && draft.kind == CloudKind.CUSTOM && draft.asrModel.isBlank() ->
-                DraftProblem.MODEL_MISSING
-            draft.kind == CloudKind.CUSTOM && !validCustomUrl(draft.baseUrl) -> DraftProblem.BASE_URL_INVALID
-            else -> null
-        }
+    fun validate(draft: CloudServiceSettings, keyAvailable: Boolean): DraftProblem? = when {
+        draft.kind.keyRequired && !keyAvailable -> DraftProblem.KEY_MISSING
+        draft.kind != CloudKind.CUSTOM && draft.model.isBlank() -> DraftProblem.MODEL_MISSING
+        draft.kind == CloudKind.CUSTOM && draft.model.isBlank() && draft.asrModel.isBlank() ->
+            DraftProblem.MODEL_MISSING
+        draft.kind == CloudKind.CUSTOM && !validCustomUrl(draft.baseUrl) -> DraftProblem.BASE_URL_INVALID
+        else -> null
     }
+
+    /** What a connection test checks: recognition when the service can, and the text model. */
+    fun testedUses(service: CloudServiceSettings): List<CloudUse> = listOfNotNull(
+        CloudUse.ASR.takeIf { service.hasAsr },
+        CloudUse.TRANSLATE.takeIf { service.hasLlm },
+    )
 
     /** Mirrors the FFI rule: HTTPS, or plain HTTP on loopback only. */
     fun validCustomUrl(url: String): Boolean {
@@ -79,9 +75,9 @@ object CloudSetupLogic {
 
     /**
      * Pushes [draft] (with [typedKey], else the stored key from [saved]) next to the other saved
-     * services into the FFI, then tests each of its uses. Blocking: Dispatchers.IO. The caller
-     * must reload the saved set afterwards ([CloudRuntime.reload]) because the draft stays in
-     * Rust memory until then.
+     * services into the FFI, then tests recognition and the text model ([testedUses]). Blocking:
+     * Dispatchers.IO. The caller must reload the saved set afterwards ([CloudRuntime.reload])
+     * because the draft stays in Rust memory until then.
      */
     fun testDraft(
         ffi: V2cFfi,
@@ -89,10 +85,10 @@ object CloudSetupLogic {
         typedKey: String?,
         saved: CloudSnapshot,
     ): List<UseTestResult> {
-        val uses = normalizeUses(draft.kind, draft.uses).sorted()
-        val clean = draft.copy(uses = uses.toSet())
-        val configs = saved.services.filter { it.kind != draft.kind && it.uses.isNotEmpty() }.map { it.toConfig() } +
-            clean.toConfig()
+        val uses = testedUses(draft)
+        val clean = draft
+        val configs = saved.services.filter { it.kind != draft.kind && it.capabilities().isNotEmpty() }
+            .map { it.toConfig() } + clean.toConfig()
         val keys = HashMap(saved.keysForFfi())
         keys.remove(clean.id)
         val key = typedKey?.trim()?.takeIf { it.isNotEmpty() } ?: saved.keysForFfi()[clean.id]

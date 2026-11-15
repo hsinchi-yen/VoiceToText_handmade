@@ -13,7 +13,10 @@ import app.v2c.ime.ffi.AsrSource
 import app.v2c.ime.ffi.FfiErrorCode
 import app.v2c.ime.ffi.LanSite
 import app.v2c.ime.ffi.V2cFfiException
-import app.v2c.ime.loadedCatalog
+import app.v2c.ime.llmRouter
+import app.v2c.ime.route.InMemoryRoutePrefs
+import app.v2c.ime.route.LlmTarget
+import app.v2c.ime.route.Unavailable
 import app.v2c.ime.translate.TranslateFailure
 import app.v2c.ime.translate.TranslateKeyState
 import app.v2c.ime.translate.TranslateResult
@@ -205,7 +208,7 @@ class CloudRoutingTest {
     // ---- translation order ----
 
     private fun translator(lan: LanSite, c: FakeCloud = cloud) =
-        Translator(ffi, detectorAt(lan, ffi), loadedCatalog(ffi), log, cloud = c)
+        Translator(ffi, llmRouter(lan, c, InMemoryRoutePrefs(translateCloud = "cloud-gemini"), ffi), log)
 
     @Test
     fun translationPrefersTheLanQwenThenTheCloud() {
@@ -237,8 +240,8 @@ class CloudRoutingTest {
         assertTrue(translator(LanSite.UNREACHABLE).keyState().enabled)
         assertFalse(translator(LanSite.UNREACHABLE, FakeCloud()).keyState().enabled)
         assertTrue(translator(LanSite.TN, FakeCloud()).keyState().enabled)
-        assertTrue(TranslateKeyState.of(LanSite.UNREACHABLE, cloudTranslateReady = true).enabled)
-        assertFalse(TranslateKeyState.of(LanSite.UNREACHABLE).enabled)
+        assertTrue(TranslateKeyState.of(LlmTarget.Cloud("cloud-gemini")).enabled)
+        assertFalse(TranslateKeyState.of(LlmTarget.None(Unavailable.NEEDS_LAN)).enabled)
     }
 
     @Test
