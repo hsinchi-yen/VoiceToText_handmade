@@ -6,6 +6,7 @@ import app.v2c.ime.ffi.AsrHint
 import app.v2c.ime.ffi.AsrPick
 import app.v2c.ime.ffi.AsrPlan
 import app.v2c.ime.ffi.AsrSource
+import app.v2c.ime.ffi.CloudModelChoices
 import app.v2c.ime.ffi.CloudServiceConfig
 import app.v2c.ime.ffi.ConfigFileExport
 import app.v2c.ime.ffi.ConfigFilePreview
@@ -55,6 +56,14 @@ class FakeFfi : V2cFfi {
     }
 
     override fun testConnection(serviceId: String, use: CloudUse): CloudTestResult = testResult(serviceId, use)
+
+    val modelCalls = CopyOnWriteArrayList<String>()
+    var models: (String) -> CloudModelChoices = { CloudModelChoices(emptyList(), emptyList()) }
+
+    override fun cloudModels(serviceId: String): CloudModelChoices {
+        modelCalls += serviceId
+        return models(serviceId)
+    }
 
     var previewResult = ConfigFilePreview(null, null, null, null, emptyList(), emptyList(), null, null, emptyList())
     val parseCalls = CopyOnWriteArrayList<Triple<String, List<CloudServiceConfig>, List<String>>>()

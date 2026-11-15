@@ -14,7 +14,14 @@
 //! length). 4096 is enough for short phrases; use 8192 for long dictation (a few minutes of
 //! hands-free speech), otherwise LM Studio truncates or rejects the request.
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -50,6 +57,11 @@ pub struct OpenAiCompatLlm {
     model: Option<String>,
     timeout: Duration,
     stage: Stage,
+    /// How to ask for no "thinking", chosen from the host of `base_url`.
+    thinking: ThinkingOff,
+    /// Set once the server rejected the `thinking` field (HTTP 400) and accepted the same
+    /// request without it; from then on the field is left out.
+    thinking_rejected: Arc<AtomicBool>,
 }
 
 impl OpenAiCompatLlm {
@@ -68,6 +80,8 @@ impl OpenAiCompatLlm {
         Self {
             client,
             name: "lmstudio".into(),
+            thinking: thinking_off_for(&base_url),
+            thinking_rejected: Arc::new(AtomicBool::new(false)),
             base_url,
             api_key: api_key.filter(|k| !k.is_empty()),
             model: model.filter(|m| !m.is_empty()),
@@ -149,6 +163,23 @@ impl OpenAiCompatLlm {
         }
     }
 
+    /// `POST {base_url}/chat/completions` with `body`, within `timeout`.
+    async fn post_chat(
+        &self,
+        body: &ChatRequest<'_>,
+        timeout: Duration,
+    ) -> Result<reqwest::Response> {
+        let mut req = self
+            .client
+            .post(format!("{}/chat/completions", self.base_url))
+            .timeout(timeout)
+            .json(body);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+        self.send_with_stale_retry(req).await
+    }
+
     /// Maps a transport error without looking at (or keeping) its message, which may echo the URL.
     fn send_error(&self, e: &reqwest::Error) -> V2cError {
         // Connect first: a connect attempt that hit the deadline still means "not reachable".
@@ -174,6 +205,7 @@ impl fmt::Debug for OpenAiCompatLlm {
             .field("model", &self.model)
             .field("timeout", &self.timeout)
             .field("stage", &self.stage)
+            .field("thinking", &self.thinking)
             .finish()
     }
 }
@@ -186,20 +218,74 @@ struct ChatRequest<'a> {
     temperature: f32,
     max_tokens: usize,
     stream: bool,
-    chat_template_kwargs: TemplateKwargs,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<TemplateKwargs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
+}
+
+/// How a request asks the model to answer without "thinking" first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThinkingOff {
+    /// `chat_template_kwargs: {enable_thinking: false}`, for self-hosted servers (llama.cpp,
+    /// vLLM, LM Studio) and any host not known to be an official cloud API.
+    TemplateKwargs,
+    /// `reasoning_effort: "minimal"`, for Gemini's OpenAI-compatible endpoint. Gemini rejects
+    /// `chat_template_kwargs` (`400 Unknown name "chat_template_kwargs"`) and its 3.x flash
+    /// models think by default, which with our small `max_tokens` ends in `finish_reason:
+    /// length` and no content. Measured 2026-11-15: `minimal` is accepted by
+    /// `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`, while `"none"` is rejected by
+    /// `gemini-3.5-flash-lite` (`400 INVALID_ARGUMENT`).
+    ReasoningEffort,
+    /// No field: official cloud APIs that reject unknown fields.
+    Omit,
+}
+
+/// Gemini's OpenAI-compatible endpoint lives on this host (`/v1beta/openai`).
+const GEMINI_HOST: &str = "generativelanguage.googleapis.com";
+/// Official cloud APIs (and their subdomains) that get no thinking field at all.
+const CLOUD_HOSTS: &[&str] = &[
+    "api.openai.com",
+    "openai.azure.com",
+    "api.anthropic.com",
+    "api.groq.com",
+    "api.deepseek.com",
+    "api.mistral.ai",
+    "api.x.ai",
+    "api.together.xyz",
+    "api.fireworks.ai",
+    "openrouter.ai",
+];
+
+fn thinking_off_for(base_url: &str) -> ThinkingOff {
+    let host = reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    let Some(host) = host else {
+        return ThinkingOff::TemplateKwargs;
+    };
+    let is = |h: &str| host == h || host.strip_suffix(h).is_some_and(|rest| rest.ends_with('.'));
+    if is(GEMINI_HOST) {
+        ThinkingOff::ReasoningEffort
+    } else if CLOUD_HOSTS.iter().any(|h| is(h)) {
+        ThinkingOff::Omit
+    } else {
+        ThinkingOff::TemplateKwargs
+    }
 }
 
 /// Turns off "thinking" for chat templates that support it (Qwen3 and similar, on llama.cpp
 /// `llama-server` and vLLM). A thinking model spends hundreds of tokens before answering, so
 /// short polish/translate calls hit the timeout or the `max_tokens` cap; with thinking off the
 /// same request measured 0.63 s instead of 3-4 s (2026-11-10, Qwen3 27B on llama.cpp).
-/// Servers and templates that do not know the field ignore it (checked with LM Studio).
+/// Servers and templates that do not know the field ignore it (checked with LM Studio); a
+/// server that rejects it with 400 gets the request again without it (see `complete`).
 #[derive(Serialize)]
 struct TemplateKwargs {
     enable_thinking: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Copy)]
 struct Message<'a> {
     role: &'static str,
     content: &'a str,
@@ -222,6 +308,25 @@ struct Choice {
 struct ResponseMessage {
     #[serde(default)]
     content: Option<String>,
+}
+
+/// `body` with the field `thinking` asks for.
+fn with_thinking<'a>(body: &ChatRequest<'a>, thinking: ThinkingOff) -> ChatRequest<'a> {
+    let (chat_template_kwargs, reasoning_effort) = match thinking {
+        ThinkingOff::TemplateKwargs => (
+            Some(TemplateKwargs {
+                enable_thinking: false,
+            }),
+            None,
+        ),
+        ThinkingOff::ReasoningEffort => (None, Some("minimal")),
+        ThinkingOff::Omit => (None, None),
+    };
+    ChatRequest {
+        chat_template_kwargs,
+        reasoning_effort,
+        ..*body
+    }
 }
 
 /// Output token cap relative to the input length, so a runaway model cannot stall the pipeline.
@@ -266,19 +371,31 @@ impl LlmProvider for OpenAiCompatLlm {
             temperature: TEMPERATURE,
             max_tokens: max_tokens_for(transcript),
             stream: false,
-            chat_template_kwargs: TemplateKwargs {
-                enable_thinking: false,
-            },
+            chat_template_kwargs: None,
+            reasoning_effort: None,
         };
-        let mut req = self
-            .client
-            .post(format!("{}/chat/completions", self.base_url))
-            .timeout(self.timeout)
-            .json(&body);
-        if let Some(key) = &self.api_key {
-            req = req.bearer_auth(key);
+        let thinking = if self.thinking_rejected.load(Ordering::Relaxed) {
+            ThinkingOff::Omit
+        } else {
+            self.thinking
+        };
+        let started = std::time::Instant::now();
+        let mut resp = self
+            .post_chat(&with_thinking(&body, thinking), self.timeout)
+            .await?;
+        // A strict server rejects a field it does not know (or a model rejects the thinking
+        // level) with 400: try once more without it, and remember if that worked. The retry
+        // gets only what is left of the timeout.
+        if thinking != ThinkingOff::Omit && resp.status() == reqwest::StatusCode::BAD_REQUEST {
+            let rest = self.timeout.saturating_sub(started.elapsed());
+            if rest.is_zero() {
+                return Err(self.timeout_err());
+            }
+            resp = self.post_chat(&body, rest).await?;
+            if resp.status().is_success() {
+                self.thinking_rejected.store(true, Ordering::Relaxed);
+            }
         }
-        let resp = self.send_with_stale_retry(req).await?;
         if let Some(kind) = status_error(resp.status()) {
             return Err(self.err(kind));
         }
@@ -741,6 +858,163 @@ mod wire_tests {
                 { "role": "user", "content": USER }
             ])
         );
+    }
+
+    #[test]
+    fn thinking_field_depends_on_host() {
+        use ThinkingOff::*;
+        for (url, want) in [
+            ("http://localhost:1234/v1", TemplateKwargs),
+            ("http://10.20.30.23:8000/v1", TemplateKwargs),
+            ("http://192.168.1.5:1234/v1/", TemplateKwargs),
+            ("https://llm.example.com/v1", TemplateKwargs),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                ReasoningEffort,
+            ),
+            (
+                "https://GenerativeLanguage.googleapis.com/v1beta/openai/",
+                ReasoningEffort,
+            ),
+            ("https://api.openai.com/v1", Omit),
+            ("https://my-res.openai.azure.com/openai/v1", Omit),
+            ("https://openrouter.ai/api/v1", Omit),
+            // Only the host itself or a real subdomain counts.
+            ("https://evilapi.openai.com/v1", TemplateKwargs),
+            ("https://api.openai.com.example.net/v1", TemplateKwargs),
+            ("not a url", TemplateKwargs),
+        ] {
+            assert_eq!(thinking_off_for(url), want, "{url}");
+        }
+    }
+
+    fn with(server: &MockServer, thinking: ThinkingOff) -> OpenAiCompatLlm {
+        let mut llm = llm(server, Some("k"), Some("gemini-x"));
+        llm.thinking = thinking;
+        llm
+    }
+
+    async fn bodies(server: &MockServer) -> Vec<Value> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn gemini_host_gets_reasoning_effort_not_template_kwargs() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(reply("ok"))
+            .mount(&server)
+            .await;
+        with(&server, ThinkingOff::ReasoningEffort)
+            .complete(SYSTEM, USER)
+            .await
+            .unwrap();
+        with(&server, ThinkingOff::Omit)
+            .complete(SYSTEM, USER)
+            .await
+            .unwrap();
+        let b = bodies(&server).await;
+        assert_eq!(b[0]["reasoning_effort"], "minimal");
+        assert!(b[0].get("chat_template_kwargs").is_none());
+        assert!(b[1].get("reasoning_effort").is_none());
+        assert!(b[1].get("chat_template_kwargs").is_none());
+    }
+
+    /// Like Gemini: 400 for a request carrying `field`, 200 (or `plain`) without it.
+    async fn server_rejecting(field: &str, plain: ResponseTemplate) -> MockServer {
+        let server = MockServer::start().await;
+        let field = field.to_owned();
+        Mock::given(method("POST"))
+            .and(move |r: &Request| {
+                serde_json::from_slice::<Value>(&r.body).is_ok_and(|b| b.get(&field).is_some())
+            })
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_string(r#"[{"error":{"code":400,"status":"INVALID_ARGUMENT"}}]"#),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(plain)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn rejected_thinking_field_is_dropped_and_remembered() {
+        for (field, thinking) in [
+            ("chat_template_kwargs", ThinkingOff::TemplateKwargs),
+            ("reasoning_effort", ThinkingOff::ReasoningEffort),
+        ] {
+            let server = server_rejecting(field, reply("好。")).await;
+            let llm = with(&server, thinking);
+            assert_eq!(llm.complete(SYSTEM, USER).await.unwrap(), "好。");
+            // Clones share what was learnt (providers are cloned per purpose).
+            assert_eq!(llm.clone().complete(SYSTEM, USER).await.unwrap(), "好。");
+            let has: Vec<bool> = bodies(&server)
+                .await
+                .iter()
+                .map(|b| b.get(field).is_some())
+                .collect();
+            assert_eq!(has, [true, false, false], "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_gets_only_the_rest_of_the_timeout() {
+        // 300 ms to reject + 300 ms for the retry > the 500 ms timeout.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(|r: &Request| {
+                serde_json::from_slice::<Value>(&r.body)
+                    .is_ok_and(|b| b.get("chat_template_kwargs").is_some())
+            })
+            .respond_with(ResponseTemplate::new(400).set_delay(Duration::from_millis(300)))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(reply("ok").set_delay(Duration::from_millis(300)))
+            .mount(&server)
+            .await;
+        let started = std::time::Instant::now();
+        let err = with(&server, ThinkingOff::TemplateKwargs)
+            .complete(SYSTEM, USER)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, V2cError::Timeout { ms: 500, .. }), "{err:?}");
+        // A full fresh timeout for the retry would take at least 600 ms.
+        assert!(started.elapsed() < Duration::from_millis(590));
+    }
+
+    #[tokio::test]
+    async fn failed_retry_does_not_drop_the_thinking_field() {
+        let server = server_rejecting("chat_template_kwargs", ResponseTemplate::new(400)).await;
+        let llm = with(&server, ThinkingOff::TemplateKwargs);
+        for _ in 0..2 {
+            let err = llm.complete(SYSTEM, USER).await.unwrap_err();
+            assert!(matches!(
+                err,
+                V2cError::Provider {
+                    kind: ProviderErrorKind::BadResponse,
+                    ..
+                }
+            ));
+        }
+        let has: Vec<bool> = bodies(&server)
+            .await
+            .iter()
+            .map(|b| b.get("chat_template_kwargs").is_some())
+            .collect();
+        assert_eq!(has, [true, false, true, false]);
     }
 
     #[tokio::test]

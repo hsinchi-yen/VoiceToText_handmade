@@ -1587,8 +1587,8 @@ mod tests {
         lan.asr_model = Some("breeze-asr-25".into());
         lan.asr_timeout_ms = Some(8000);
         let mut g = gemini("my-gemini");
-        g.asr_model = Some("gemini-3.6-flash".into());
-        g.llm_model = Some("gemini-3.6-flash".into());
+        g.asr_model = Some("gemini-3.1-flash-lite".into());
+        g.llm_model = Some("gemini-3.5-flash-lite".into());
         let mut c = cfg_with(vec![
             g,
             lan,

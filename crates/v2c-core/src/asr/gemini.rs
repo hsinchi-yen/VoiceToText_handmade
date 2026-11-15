@@ -5,7 +5,8 @@
 //! clip is ~12.8 MB after base64). The shared request/response helpers here are also used by
 //! `llm::gemini`.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -26,6 +27,20 @@ Keep English words and names in English exactly as spoken; do not translate. \
 Add natural punctuation. Output only the transcript, with no commentary, labels, or quotes. \
 If there is no speech, output nothing.";
 
+/// Lowest thinking level, sent so thinking models answer at once. Gemini 3 flash models think
+/// by default: measured 2026-11-15 (free tier), `gemini-3-flash-preview` took 18.5 s with
+/// 348 thought tokens by default and 1.1 s with no thoughts at `minimal`. `thinkingBudget: 0`
+/// is no alternative: `gemini-3.5-flash-lite` rejects it with `400 INVALID_ARGUMENT`.
+const THINKING_LEVEL: &str = "minimal";
+
+/// Remembers that a model rejected [`THINKING_LEVEL`] (e.g. `gemini-3.7-flash`: "Thinking
+/// level MINIMAL is not supported", `gemini-3.5-transcribe`: no thinking at all), so later
+/// calls leave `thinkingConfig` out instead of failing once more first.
+#[derive(Debug, Default)]
+pub(crate) struct ThinkingSupport {
+    rejected: AtomicBool,
+}
+
 /// One Gemini `generateContent` call, shared by ASR and LLM.
 pub(crate) struct GeminiCall<'a> {
     pub http: &'a CloudHttp,
@@ -33,26 +48,49 @@ pub(crate) struct GeminiCall<'a> {
     pub api_key: &'a ApiKey,
     pub model: &'a str,
     pub call: &'a CallSite,
+    pub thinking: &'a ThinkingSupport,
 }
 
 impl GeminiCall<'_> {
     /// Sends `systemInstruction` + one user turn with `parts`; returns the joined text parts
     /// of the first candidate.
+    ///
+    /// Asks for [`THINKING_LEVEL`]; if the model answers `400` (not a bad key), sends the
+    /// same request once more without `thinkingConfig`, and when that works, stops sending it.
     pub async fn generate(&self, system: &str, parts: Vec<Value>) -> Result<String> {
-        let body = json!({
+        let model = path_model(self.model)?;
+        let url = join_url(self.base_url, &format!("models/{model}:generateContent"));
+        let mut body = json!({
             "systemInstruction": { "parts": [{ "text": system }] },
             "contents": [{ "role": "user", "parts": parts }],
             "generationConfig": { "temperature": 0 },
         });
-        let model = path_model(self.model)?;
-        let url = join_url(self.base_url, &format!("models/{model}:generateContent"));
-        let req = self
-            .http
-            .client()
-            .post(url)
-            .header("x-goog-api-key", self.api_key.expose())
-            .json(&body);
-        let v = self.call.send_json(req).await?;
+        let request = |body: &Value| {
+            self.http
+                .client()
+                .post(&url)
+                .header("x-goog-api-key", self.api_key.expose())
+                .json(body)
+        };
+        let started = Instant::now();
+        let v = if self.thinking.rejected.load(Ordering::Relaxed) {
+            self.call.send_json(request(&body)).await?
+        } else {
+            body["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": THINKING_LEVEL });
+            match self.call.send_json_or_rejected(request(&body)).await? {
+                Some(v) => v,
+                None => {
+                    if let Some(config) = body["generationConfig"].as_object_mut() {
+                        config.remove("thinkingConfig");
+                    }
+                    // The retry gets only what is left of the call's timeout.
+                    let rest = self.call.timeout.saturating_sub(started.elapsed());
+                    let v = self.call.send_json_within(request(&body), rest).await?;
+                    self.thinking.rejected.store(true, Ordering::Relaxed);
+                    v
+                }
+            }
+        };
         candidate_text(&v).ok_or_else(|| self.call.error(ProviderErrorKind::BadResponse))
     }
 }
@@ -105,6 +143,7 @@ pub struct GeminiAsr {
     api_key: ApiKey,
     model: String,
     call: CallSite,
+    thinking: ThinkingSupport,
 }
 
 impl GeminiAsr {
@@ -127,6 +166,7 @@ impl GeminiAsr {
                 provider: "gemini".into(),
                 timeout,
             },
+            thinking: ThinkingSupport::default(),
         }
     }
 
@@ -167,6 +207,7 @@ impl AsrProvider for GeminiAsr {
             api_key: &self.api_key,
             model: &self.model,
             call: &self.call,
+            thinking: &self.thinking,
         }
         .generate(TRANSCRIBE_INSTRUCTION, parts)
         .await?;
@@ -181,7 +222,7 @@ mod tests {
     use crate::asr::http::cloud_http_client;
     use crate::asr::test_support::*;
     use crate::{Lang, V2cError};
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn asr(server: &MockServer) -> GeminiAsr {
@@ -235,6 +276,130 @@ mod tests {
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(wav.len(), 44 + tone().samples.len() * 2);
         assert!(req.url.query().is_none(), "key must not be in the URL");
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "minimal"
+        );
+    }
+
+    fn thinking_level(req: &wiremock::Request) -> Option<String> {
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        body["generationConfig"]["thinkingConfig"]["thinkingLevel"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    /// Answers 400 to requests that carry `thinkingConfig`, 200 (or `plain_status`) otherwise.
+    async fn server_rejecting_thinking(plain_status: u16) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": "minimal"}}}),
+            ))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error": {
+                "status": "INVALID_ARGUMENT",
+                "message": "Thinking level MINIMAL is not supported for this model."
+            }})))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let plain = if plain_status == 200 {
+            ResponseTemplate::new(200).set_body_json(ok_body("好"))
+        } else {
+            ResponseTemplate::new(plain_status)
+        };
+        Mock::given(method("POST"))
+            .respond_with(plain)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn rejected_thinking_level_is_retried_without_and_then_left_out() {
+        let server = server_rejecting_thinking(200).await;
+        let a = asr(&server);
+        assert_eq!(a.transcribe(&tone(), &ctx()).await.unwrap().text, "好");
+        assert_eq!(a.transcribe(&tone(), &ctx()).await.unwrap().text, "好");
+        let levels: Vec<_> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(thinking_level)
+            .collect();
+        // First call: rejected, then retried without; second call goes straight without.
+        assert_eq!(levels, [Some("minimal".to_owned()), None, None]);
+    }
+
+    #[tokio::test]
+    async fn retry_gets_only_the_rest_of_the_timeout() {
+        // 200 ms to reject + 200 ms for the retry > the 300 ms timeout.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(body_partial_json(
+                json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": "minimal"}}}),
+            ))
+            .respond_with(ResponseTemplate::new(400).set_delay(Duration::from_millis(200)))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(ok_body("好"))
+                    .set_delay(Duration::from_millis(200)),
+            )
+            .mount(&server)
+            .await;
+        let started = std::time::Instant::now();
+        let err = asr(&server).transcribe(&tone(), &ctx()).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                V2cError::Timeout {
+                    stage: Stage::Asr,
+                    ms: 300
+                }
+            ),
+            "{err:?}"
+        );
+        // A full fresh timeout for the retry would take at least 400 ms.
+        assert!(started.elapsed() < Duration::from_millis(390));
+    }
+
+    #[tokio::test]
+    async fn failed_retry_keeps_trying_the_thinking_level() {
+        let server = server_rejecting_thinking(400).await;
+        let a = asr(&server);
+        for _ in 0..2 {
+            let err = a.transcribe(&tone(), &ctx()).await.unwrap_err();
+            assert_provider_err(&err, Stage::Asr, ProviderErrorKind::BadResponse);
+        }
+        let levels: Vec<_> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(thinking_level)
+            .collect();
+        // The request itself is bad, not the thinking level: nothing is remembered.
+        let minimal = Some("minimal".to_owned());
+        assert_eq!(levels, [minimal.clone(), None, minimal, None]);
+    }
+
+    #[tokio::test]
+    async fn bad_key_is_not_retried() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_string(
+                r#"{"error":{"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}"#,
+            ))
+            .mount(&server)
+            .await;
+        let err = asr(&server).transcribe(&tone(), &ctx()).await.unwrap_err();
+        assert_provider_err(&err, Stage::Asr, ProviderErrorKind::Unauthorized);
+        only_request(&server).await;
     }
 
     #[tokio::test]

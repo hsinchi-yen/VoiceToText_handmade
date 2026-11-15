@@ -63,8 +63,12 @@
   let role = $state(start ? inferRole(start) : (startPreset?.role ?? "text"));
   const wantAsr = $derived(role === "asr" || role === "both");
   const wantText = $derived(role === "text" || role === "both");
+  // Gemini's OpenAI-compatible root ends in /v1beta/openai, not /v1.
+  const isGeminiCompatUrl = $derived(/generativelanguage\.googleapis\.com/i.test(draft.base_url));
   const urlLooksOff = $derived(
-    draft.base_url.trim() !== "" && !/\/v1\/?$/.test(draft.base_url.trim()),
+    draft.base_url.trim() !== "" &&
+      !isGeminiCompatUrl &&
+      !/\/v1\/?$/.test(draft.base_url.trim()),
   );
   let purposes = $state(
     start ? { ...start.purposes } : { asr: false, polish: false, translate: false },
@@ -168,7 +172,8 @@
     modelNote = "";
     const r = await run(() => api.models(draft));
     if (r) {
-      modelList = r.models;
+      // Separate choices per field: e.g. OpenAI's recognition models cannot polish text.
+      modelList = r.models ? { asr: r.asr_models ?? r.models, llm: r.llm_models ?? r.models } : null;
       modelNote = r.models ? "" : (r.reason ?? "");
     }
   }
@@ -257,7 +262,11 @@
           bind:value={draft.base_url}
           placeholder="http://10.0.0.5:8000/v1"
           spellcheck="false"
-          supporting={urlLooksOff ? "網址通常以 /v1 結尾，請確認是否漏打。" : ""}
+          supporting={isGeminiCompatUrl
+            ? "Google Gemini 建議改用內建的「Google Gemini」服務（只要貼金鑰，也能語音辨識）。用這裡時網址是 https://generativelanguage.googleapis.com/v1beta/openai，只能做文字。"
+            : urlLooksOff
+              ? "網址通常以 /v1 結尾，請確認是否漏打。"
+              : ""}
         />
         <TextField
           label="名稱（選填）"
@@ -310,8 +319,13 @@
     <h2>選擇模型</h2>
     {#if busy}<p class="hint">正在讀取模型清單…</p>{/if}
     {#if modelNote}<p class="hint">{modelNote}，請自行輸入模型名稱。</p>{/if}
-    <datalist id="cloud-models">
-      {#each modelList ?? [] as m (m)}
+    <datalist id="cloud-asr-models">
+      {#each modelList?.asr ?? [] as m (m)}
+        <option value={m}></option>
+      {/each}
+    </datalist>
+    <datalist id="cloud-llm-models">
+      {#each modelList?.llm ?? [] as m (m)}
         <option value={m}></option>
       {/each}
     </datalist>
@@ -325,7 +339,7 @@
         <TextField
           label="語音辨識模型"
           bind:value={draft.asr_model}
-          list="cloud-models"
+          list="cloud-asr-models"
           spellcheck="false"
           placeholder={info.suggested_asr_model ?? "例如 breeze-asr-25 或 whisper-1"}
         />
@@ -358,13 +372,17 @@
         <TextField
           label="文字模型（潤飾／中翻英）"
           bind:value={draft.llm_model}
-          list="cloud-models"
+          list="cloud-llm-models"
           spellcheck="false"
           placeholder={info.suggested_llm_model ?? "例如 qwen3-8b"}
         />
       {/if}
     </div>
-    {#if modelList}<p class="hint">可以從下拉清單選擇，或直接輸入。</p>{/if}
+    {#if modelList}
+      <p class="hint">
+        點欄位可以從這個服務的模型清單選擇（建議的模型排在最前面），也可以直接輸入。語音辨識欄只列出可能接受音訊的模型；清單看不出模型能不能聽音訊時，以連線測試結果為準。
+      </p>
+    {/if}
   {:else if step === 5}
     <h2>測試連線</h2>
     <p class="hint">

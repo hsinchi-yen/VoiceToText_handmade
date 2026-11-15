@@ -112,6 +112,8 @@
     <string name="cloud_key_optional">自訂端點可不填金鑰</string>
     <string name="cloud_model_label">文字模型（潤飾、中翻英）</string>
     <string name="cloud_asr_model_label">語音辨識模型</string>
+    <string name="cloud_models_pick">選擇 ▾</string>
+    <string name="cloud_models_pick_hint">已讀取這個服務的模型清單：按欄位右側的「選擇」挑模型（建議的排最前面），也可以直接輸入。語音辨識只列出可能接受音訊的模型，實際能不能用以連線測試為準。</string>
     <string name="cloud_base_url_label">端點網址</string>
     <string name="cloud_one_per_kind">每種服務只能設定一個。</string>
     <string name="cloud_save_failed">無法安全儲存金鑰（Keystore 發生錯誤），請再試一次</string>

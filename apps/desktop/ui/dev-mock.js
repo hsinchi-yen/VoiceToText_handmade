@@ -213,7 +213,8 @@ export const commands = {
   cloud_list: () => clone(services),
   cloud_models: async () => {
     await delay(300);
-    return { models: ["Qwen3.8-27B-UD-Q6_K_L", "breeze-asr-25"], reason: null };
+    const list = ["Qwen3.8-27B-UD-Q6_K_L", "breeze-asr-25"];
+    return { models: list, asr_models: list, llm_models: list, reason: null };
   },
   cloud_test_connection: async () => {
     await delay(400);

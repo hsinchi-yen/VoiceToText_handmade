@@ -52,6 +52,11 @@ class UniffiV2cFfi : V2cFfi {
         CloudTestResult(r.latencyMs.toLong(), r.error?.toCode())
     }
 
+    override fun cloudModels(serviceId: String): CloudModelChoices = guard {
+        val r = uniffi.v2c_ffi.cloudModels(serviceId)
+        CloudModelChoices(r.asr, r.text)
+    }
+
     override fun parseConfigFile(
         text: String,
         current: List<CloudServiceConfig>,

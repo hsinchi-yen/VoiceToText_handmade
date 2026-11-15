@@ -15,7 +15,8 @@ pub use config_file::{
 
 pub use route::{choose_asr, lan_service_id, AsrHint, AsrPick, AsrPlan, AsrSource, Lan};
 pub use services::{
-    CloudProvider, CloudServiceConfig, CloudUse, FfiError, LanService, LanServices, TestResult,
+    CloudModelChoices, CloudProvider, CloudServiceConfig, CloudUse, FfiError, LanService,
+    LanServices, TestResult,
 };
 pub use v2c_core::Mode;
 
@@ -149,6 +150,16 @@ pub fn test_connection(service_id: String, purpose: CloudUse) -> TestResult {
             error: Some(e),
         },
     }
+}
+
+/// The model list of a service loaded with `set_cloud_services`, split into speech
+/// recognition and text choices for the settings page (suggested model first). Empty lists
+/// when the service has no list; errors as for [`test_connection`] (`Unauthorized` bad key,
+/// `Unreachable`, `Timeout`, `RateLimited`). Sends no audio or text.
+#[uniffi::export]
+pub fn cloud_models(service_id: String) -> Result<CloudModelChoices, FfiError> {
+    let registry = services::registry_for(&service_id)?;
+    services::runtime()?.block_on(registry.models(&service_id))
 }
 
 #[cfg(test)]

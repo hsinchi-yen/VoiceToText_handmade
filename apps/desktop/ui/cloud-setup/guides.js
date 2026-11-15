@@ -3,7 +3,8 @@ export const guides = {
   gemini: [
     "用 Google 帳號登入 Google AI Studio。",
     "開啟「API Keys」頁面，按「Create API key」。",
-    "複製產生的金鑰（通常以 AIza 開頭）。",
+    "複製產生的金鑰（以 AIza 或 AQ. 開頭都可以）。不用填網址。",
+    "免費方案有每天次數限制，內容可能被 Google 用來改善產品；常用或內容敏感時請啟用付費。",
   ],
   open_ai: [
     "登入 OpenAI Platform（與 ChatGPT 訂閱是分開計費的）。",

@@ -96,6 +96,12 @@ data class ConfigFileExport(val text: String, val skipped: List<String>)
 /** Mirror of `TestResult`: [error] is null on success. */
 data class CloudTestResult(val latencyMs: Long, val error: FfiErrorCode?)
 
+/**
+ * Mirror of `CloudModelChoices`: a service's model list split for the two model fields, the
+ * suggested model first. Both empty when the service has no list.
+ */
+data class CloudModelChoices(val asr: List<String>, val text: List<String>)
+
 /** One LAN service from the preset files (mirror of `LanService`; no keys). */
 data class LanServiceInfo(
     val id: String,
@@ -134,6 +140,13 @@ interface V2cFfi {
 
     /** Test call for a configured cloud service; errors are returned, not thrown. */
     fun testConnection(serviceId: String, use: CloudUse): CloudTestResult
+
+    /**
+     * The model list of a service set with [setCloudServices] (`GET /models`), split into speech
+     * recognition and text choices. Sends no audio or text. Throws [V2cFfiException]
+     * (UNAUTHORIZED, UNREACHABLE, TIMEOUT, RATE_LIMITED, ...).
+     */
+    fun cloudModels(serviceId: String): CloudModelChoices
 
     /**
      * Reads a portable configuration file and plans the merge into [current] (the phone's cloud

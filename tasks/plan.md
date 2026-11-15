@@ -255,7 +255,7 @@ enabled = true
 1. **選擇服務**：Gemini／OpenAI／Claude／自訂（OpenAI 相容端點，例如你自己架的服務、別台電腦的 LM Studio）。每個選項旁標示可用的用途（Claude：只能潤飾與中翻英）。
 2. **取得金鑰的說明**：顯示該服務取得 API 金鑰的步驟與官方頁面連結（點擊用預設瀏覽器開啟），並提醒「雲端服務會依用量向你收費，錄音會上傳到該服務」。**【實作前確認】** 各家金鑰頁面的網址：Google AI Studio、OpenAI Platform、Anthropic Console。自訂端點則改填 base_url，金鑰可留空。
 3. **貼上金鑰**：存入 OS 金鑰庫，畫面上只顯示末 4 碼。
-4. **選擇模型**：預填建議模型；若服務提供模型清單 API（`/models`），改為下拉選單。
+4. **選擇模型**：預填建議模型（`v2c_core::route::suggested_models`，語音辨識與文字**分開建議**，例如 OpenAI 辨識 `gpt-transcribe`、文字 `gpt-6-luna`；Gemini 兩者都用 `gemini-3.5-flash-lite`，2026-11-15 實測）；若服務提供模型清單 API（`/models`），兩個欄位各有下拉選單（可自由輸入）：核心先濾掉 v2c 用不到的模型（`tts`、`image`、`embedding`、`live`、`transcribe` 等，Gemini／OpenAI），再依名稱分用途（Gemini：除 Gemma 外都列入辨識；OpenAI：辨識只列 `transcribe`／`whisper`，文字列其餘；Claude 沒有辨識；自訂端點兩欄都列全部），建議模型排第一。清單沒有「是否接受音訊」的欄位，所以只能依名稱，以測試連線為準。
 5. **測試連線**：辨識用途送出內建的 3 秒測試音檔，LLM 用途送一句測試文字；顯示結果與延遲。失敗時顯示可理解的原因（金鑰錯誤、額度不足、網路不通、端點不支援音訊）。
 6. **指定用途**：勾選要把語音辨識／潤飾／中翻英哪些交給這個服務；未勾選的維持地端。
 7. **完成**：系統列選單可隨時一鍵切回「全部地端」。
@@ -364,6 +364,7 @@ Android 的設定頁使用同一套流程（第 1～7 步），以 Compose 畫�
   - `set_cloud_services(services, keys)`：把使用者設定轉成 `v2c-core` 的 `CloudService` 並放進同一個服務註冊表（和 `load_lan_services` 並存），金鑰只留在記憶體。
   - `transcribe_pcm`／`translate` 的 `service_id` 也接受雲端服務代號。
   - `test_connection(service_id, purpose)`：回延遲或錯誤碼。
+  - `cloud_models(service_id)`（2026-11-15 新增）：回 `CloudModelChoices { asr, text }`，即模型清單分用途（規則同第 6.2 節第 4 步），測試連線有一項通過後由設定頁呼叫，填入兩個模型欄位右側的「選擇」選單；沒有清單時兩個都空。
   - `choose_asr` 增加 `cloud_ready` 與 `pick = Cloud`，涵蓋第 8.1 節新路由表每一列。
 - **網路**：雲端一律 HTTPS、不跟隨轉址（沿用第 6 節）；`network_security_config` 不變。`cloud_ready` 的「有網路」用 `ConnectivityManager` 的 `NET_CAPABILITY_VALIDATED`，不另外探測雲端。
 - **日誌**：只記來源（`cloud:gemini` 等）、長度、延遲、錯誤碼。
@@ -688,8 +689,8 @@ cloud_fallback_to_local = true
 id = "my-gemini"                            # 必填；英數、-、_；前後不可有空白
 name = "我的 Gemini"                        # 選填，顯示名稱
 kind = "gemini"                             # gemini / open_ai / claude / open_ai_compat
-asr_model = "gemini-3.6-flash"              # 選填，空白＝建議值
-llm_model = "gemini-3.6-flash"              # 選填
+asr_model = "gemini-3.5-flash-lite"         # 選填，空白＝建議值
+llm_model = "gemini-3.5-flash-lite"         # 選填
 # base_url = "https://..."                  # open_ai_compat 必填
 # asr_timeout_ms = 8000                     # 選填
 

@@ -208,11 +208,57 @@ pub struct TestResult {
     pub supports: Purposes,
 }
 
-/// `cloud_models` result.
+/// `cloud_models` result. `asr_models` / `llm_models` are `models` split for the two model
+/// fields (see [`models_by_purpose`]); all three are `None` when there is no list.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ModelList {
     pub models: Option<Vec<String>>,
+    pub asr_models: Option<Vec<String>>,
+    pub llm_models: Option<Vec<String>>,
     pub reason: Option<&'static str>,
+}
+
+/// Splits a service's model list into (speech recognition, text) choices, each with the
+/// kind's suggested model first. By name only, since no provider's list says which models
+/// take audio: Gemini models all do except Gemma; OpenAI recognition models are the
+/// `*transcribe*` / `whisper*` ones and nothing else; Claude has no recognition; a
+/// compatible endpoint's list is offered for both. Mirrored in `v2c-ffi` (`services.rs`,
+/// `models_by_purpose`) for Android: keep the two in sync.
+pub fn models_by_purpose(kind: CloudKind, models: &[String]) -> (Vec<String>, Vec<String>) {
+    let lower = |m: &String| m.to_ascii_lowercase();
+    let speech_only = |m: &String| {
+        let m = lower(m);
+        m.contains("transcribe") || m.contains("whisper")
+    };
+    let (asr, llm): (Vec<String>, Vec<String>) = match kind {
+        CloudKind::Gemini => (
+            models
+                .iter()
+                .filter(|m| !lower(m).contains("gemma"))
+                .cloned()
+                .collect(),
+            models.to_vec(),
+        ),
+        CloudKind::OpenAi => (
+            models.iter().filter(|m| speech_only(m)).cloned().collect(),
+            models.iter().filter(|m| !speech_only(m)).cloned().collect(),
+        ),
+        CloudKind::Claude => (Vec::new(), models.to_vec()),
+        CloudKind::OpenAiCompat => (models.to_vec(), models.to_vec()),
+    };
+    let suggested = route::suggested_models(kind);
+    (
+        suggested_first(asr, suggested.asr),
+        suggested_first(llm, suggested.llm),
+    )
+}
+
+fn suggested_first(mut list: Vec<String>, suggested: Option<&str>) -> Vec<String> {
+    if let Some(i) = suggested.and_then(|s| list.iter().position(|m| m == s)) {
+        let m = list.remove(i);
+        list.insert(0, m);
+    }
+    list
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1129,7 +1175,11 @@ pub async fn cloud_models(
         .iter()
         .find(|c| c.name == "models" && c.status != "passed")
         .and_then(|c| c.reason);
+    let kind = draft.kind;
+    let split = r.models.as_deref().map(|m| models_by_purpose(kind, m));
     Ok(ModelList {
+        asr_models: split.as_ref().map(|(a, _)| a.clone()),
+        llm_models: split.map(|(_, l)| l),
         models: r.models,
         reason,
     })
@@ -1179,6 +1229,46 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const KEY: &str = "sk-TESTSECRET-abcdefgh-WXYZ";
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn models_are_split_by_purpose_with_the_suggestion_first() {
+        let gemini = ids(&[
+            "gemini-3.6-flash",
+            "gemma-4-27b-it",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+        ]);
+        let (asr, llm) = models_by_purpose(CloudKind::Gemini, &gemini);
+        assert_eq!(
+            asr,
+            ids(&[
+                "gemini-3.5-flash-lite",
+                "gemini-3.6-flash",
+                "gemini-3.1-flash-lite"
+            ])
+        );
+        assert_eq!(llm[0], "gemini-3.5-flash-lite");
+        assert_eq!(llm.len(), 4, "Gemma can still polish and translate");
+
+        let openai = ids(&["gpt-6-luna", "whisper-1", "gpt-transcribe", "gpt-6-mini"]);
+        let (asr, llm) = models_by_purpose(CloudKind::OpenAi, &openai);
+        assert_eq!(asr, ids(&["gpt-transcribe", "whisper-1"]));
+        assert_eq!(llm, ids(&["gpt-6-luna", "gpt-6-mini"]));
+
+        let (asr, llm) = models_by_purpose(CloudKind::Claude, &ids(&["claude-haiku-5-5"]));
+        assert!(asr.is_empty());
+        assert_eq!(llm, ids(&["claude-haiku-5-5"]));
+
+        let lan = ids(&["breeze-asr-25", "qwen3-8b"]);
+        assert_eq!(
+            models_by_purpose(CloudKind::OpenAiCompat, &lan),
+            (lan.clone(), lan)
+        );
+    }
 
     fn draft(kind: CloudKind, base: Option<String>, key: Option<&str>) -> CloudDraft {
         CloudDraft {
@@ -1560,8 +1650,8 @@ future_option = 42  # unknown key
         std::fs::write(&path, USER_CONFIG).unwrap();
         let store = MemorySecretStore::new();
         let mut d = draft(CloudKind::Gemini, None, Some(KEY));
-        d.asr_model = Some("gemini-3.6-flash".into());
-        d.llm_model = Some("gemini-3.6-flash".into());
+        d.asr_model = Some("gemini-3.1-flash-lite".into());
+        d.llm_model = Some("gemini-3.5-flash-lite".into());
         let row = save_service(
             &path,
             &store,

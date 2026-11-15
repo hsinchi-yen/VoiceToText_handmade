@@ -36,7 +36,7 @@ fn gemini_claude_file_maps_to_phone_ids_and_uses() {
     assert_eq!(g.source_id, "my-gemini");
     assert_eq!(g.config.provider, CloudProvider::Gemini);
     assert_eq!(g.config.uses, vec![CloudUse::Asr]);
-    assert_eq!(g.config.model, "gemini-3.6-flash");
+    assert_eq!(g.config.model, "gemini-3.5-flash-lite");
     assert_eq!(g.status, ImportStatus::Added);
     assert!(g.needs_key);
     let c = find(&p, "cloud-claude");

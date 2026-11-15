@@ -2,6 +2,7 @@ package app.v2c.ime.cloud
 
 import androidx.annotation.StringRes
 import app.v2c.ime.R
+import app.v2c.ime.ffi.CloudModelChoices
 import app.v2c.ime.ffi.CloudUse
 import app.v2c.ime.ffi.FfiErrorCode
 import app.v2c.ime.ffi.V2cFfi
@@ -17,6 +18,12 @@ enum class DraftProblem(@StringRes val message: Int) {
 
 /** Result of testing one use of a draft service. */
 data class UseTestResult(val use: CloudUse, val latencyMs: Long, val error: FfiErrorCode?)
+
+/**
+ * Result of testing a draft: one entry per tested use, plus the service's model list for the two
+ * model pickers when a use passed (null when nothing passed or the list could not be read).
+ */
+data class DraftTest(val results: List<UseTestResult>, val models: CloudModelChoices?)
 
 /** Pure rules of the cloud setup page (no Android UI), unit tested. */
 object CloudSetupLogic {
@@ -75,16 +82,17 @@ object CloudSetupLogic {
 
     /**
      * Pushes [draft] (with [typedKey], else the stored key from [saved]) next to the other saved
-     * services into the FFI, then tests recognition and the text model ([testedUses]). Blocking:
-     * Dispatchers.IO. The caller must reload the saved set afterwards ([CloudRuntime.reload])
-     * because the draft stays in Rust memory until then.
+     * services into the FFI, then tests recognition and the text model ([testedUses]); once one
+     * passed (the key works), also reads the service's model list. Blocking: Dispatchers.IO. The
+     * caller must reload the saved set afterwards ([CloudRuntime.reload]) because the draft stays
+     * in Rust memory until then.
      */
     fun testDraft(
         ffi: V2cFfi,
         draft: CloudServiceSettings,
         typedKey: String?,
         saved: CloudSnapshot,
-    ): List<UseTestResult> {
+    ): DraftTest {
         val uses = testedUses(draft)
         val clean = draft
         val configs = saved.services.filter { it.kind != draft.kind && it.capabilities().isNotEmpty() }
@@ -93,14 +101,24 @@ object CloudSetupLogic {
         keys.remove(clean.id)
         val key = typedKey?.trim()?.takeIf { it.isNotEmpty() } ?: saved.keysForFfi()[clean.id]
         if (key != null) keys[clean.id] = key
-        return try {
+        val results = try {
             ffi.setCloudServices(configs, keys)
             uses.map {
                 val r = ffi.testConnection(clean.id, it)
                 UseTestResult(it, r.latencyMs, r.error)
             }
         } catch (e: V2cFfiException) {
-            uses.map { UseTestResult(it, 0, e.code) }
+            return DraftTest(uses.map { UseTestResult(it, 0, e.code) }, null)
         }
+        val models = if (results.any { it.error == null }) {
+            try {
+                ffi.cloudModels(clean.id).takeIf { it.asr.isNotEmpty() || it.text.isNotEmpty() }
+            } catch (_: V2cFfiException) {
+                null
+            }
+        } else {
+            null
+        }
+        return DraftTest(results, models)
     }
 }

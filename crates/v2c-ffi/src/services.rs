@@ -5,7 +5,7 @@
 //! no `Debug` output, error or return value carries them.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -16,7 +16,10 @@ use v2c_core::error::{ProviderErrorKind, Stage};
 use v2c_core::llm::LlmProvider;
 use v2c_core::postprocess::zh_tw::to_zh_tw;
 use v2c_core::prompts;
-use v2c_core::route::{build_cloud_asr, build_cloud_llm, cloud_http_client, CloudHttp};
+use v2c_core::route::{
+    build_cloud_asr, build_cloud_llm, cloud_http_client, suggested_models, test_connection, Check,
+    CloudHttp, ProbeOptions,
+};
 use v2c_core::secrets::{ApiKey, MemorySecretStore, SecretStore};
 use v2c_core::V2cError;
 
@@ -129,7 +132,7 @@ impl CloudProvider {
 }
 
 /// What a cloud service is used for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum CloudUse {
     Asr,
     Translate,
@@ -162,6 +165,63 @@ pub struct CloudServiceConfig {
 pub struct TestResult {
     pub latency_ms: u64,
     pub error: Option<FfiError>,
+}
+
+/// Result of [`crate::cloud_models`]: the service's model list split per purpose (see
+/// [`models_by_purpose`]), the suggested model first. Both empty when the service has no
+/// list (many self-hosted servers).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CloudModelChoices {
+    /// Models offered for speech recognition.
+    pub asr: Vec<String>,
+    /// Models offered for polish and translation.
+    pub text: Vec<String>,
+}
+
+/// Listing models is not on the typing path; allow a slow network.
+const LIST_MODELS_TIMEOUT_MS: u64 = 5000;
+
+/// Splits a model list into (speech recognition, text) choices, each with the kind's
+/// suggested model first. By name only, since no provider's list says which models take
+/// audio: Gemini models all do except Gemma; OpenAI recognition models are the
+/// `*transcribe*` / `whisper*` ones and nothing else; Claude has no recognition; a custom
+/// endpoint's list is offered for both. Mirrors `models_by_purpose` in the desktop's
+/// `commands/cloud.rs`: keep the two in sync.
+pub(crate) fn models_by_purpose(kind: CloudKind, models: &[String]) -> (Vec<String>, Vec<String>) {
+    let lower = |m: &String| m.to_ascii_lowercase();
+    let speech_only = |m: &String| {
+        let m = lower(m);
+        m.contains("transcribe") || m.contains("whisper")
+    };
+    let (asr, text): (Vec<String>, Vec<String>) = match kind {
+        CloudKind::Gemini => (
+            models
+                .iter()
+                .filter(|m| !lower(m).contains("gemma"))
+                .cloned()
+                .collect(),
+            models.to_vec(),
+        ),
+        CloudKind::OpenAi => (
+            models.iter().filter(|m| speech_only(m)).cloned().collect(),
+            models.iter().filter(|m| !speech_only(m)).cloned().collect(),
+        ),
+        CloudKind::Claude => (Vec::new(), models.to_vec()),
+        CloudKind::OpenAiCompat => (models.to_vec(), models.to_vec()),
+    };
+    let suggested = suggested_models(kind);
+    (
+        suggested_first(asr, suggested.asr),
+        suggested_first(text, suggested.llm),
+    )
+}
+
+fn suggested_first(mut list: Vec<String>, suggested: Option<&str>) -> Vec<String> {
+    if let Some(i) = suggested.and_then(|s| list.iter().position(|m| m == s)) {
+        let m = list.remove(i);
+        list.insert(0, m);
+    }
+    list
 }
 
 const TEST_TONE_RATE: u32 = 16_000;
@@ -237,6 +297,18 @@ pub(crate) struct Registry {
     /// Per-service purpose limits (`CloudServiceConfig::uses`). Services without an entry
     /// (the LAN ones) are unrestricted.
     uses: HashMap<String, Vec<CloudUse>>,
+    /// Providers built on first use and kept for this registry's lifetime, so what they learn
+    /// (e.g. that a model rejects the thinking field, which otherwise costs a second request
+    /// and a second audio upload on every utterance) carries over between calls. A new
+    /// registry (`set_cloud_services`, `load_lan_services`) starts empty.
+    providers: ProviderCache,
+}
+
+/// Built providers by service id (ASR) and by (service id, purpose) (text).
+#[derive(Default)]
+struct ProviderCache {
+    asr: Mutex<HashMap<String, Arc<dyn AsrProvider>>>,
+    llm: Mutex<HashMap<(String, CloudUse), Arc<dyn LlmProvider>>>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -278,6 +350,7 @@ impl Registry {
             keys,
             http: cloud_http_client().map_err(FfiError::from)?,
             uses: HashMap::new(),
+            providers: ProviderCache::default(),
         })
     }
 
@@ -331,6 +404,7 @@ impl Registry {
             keys: store,
             http: cloud_http_client().map_err(FfiError::from)?,
             uses,
+            providers: ProviderCache::default(),
         })
     }
 
@@ -400,6 +474,81 @@ impl Registry {
         Ok(started.elapsed().as_millis() as u64)
     }
 
+    /// The service's model list (`GET /models`) split per purpose. A key the server rejects
+    /// or an unreachable host is an error; a server without a list gives empty choices.
+    pub(crate) async fn models(&self, service_id: &str) -> Result<CloudModelChoices, FfiError> {
+        let svc = self.service(service_id)?;
+        let timeout = Duration::from_millis(LIST_MODELS_TIMEOUT_MS);
+        let opts = ProbeOptions {
+            asr: false,
+            llm: false,
+            asr_timeout: timeout,
+            llm_timeout: timeout,
+        };
+        let probe = test_connection(svc, &self.keys, &self.http, &opts).await?;
+        match probe.models_check {
+            Check::Failed(kind) => Err(FfiError::from(V2cError::Provider {
+                stage: Stage::Polish,
+                provider: svc.id.clone(),
+                kind,
+            })),
+            Check::TimedOut => Err(FfiError::Timeout),
+            _ => {
+                let (asr, text) = probe
+                    .models
+                    .as_deref()
+                    .map(|m| models_by_purpose(svc.kind, m))
+                    .unwrap_or_default();
+                Ok(CloudModelChoices { asr, text })
+            }
+        }
+    }
+
+    /// The recognition provider for `svc` (its own `asr_timeout`), built once.
+    fn asr_provider(&self, svc: &CloudService) -> Result<Arc<dyn AsrProvider>, FfiError> {
+        let mut cache = self.providers.asr.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = cache.get(&svc.id) {
+            return Ok(Arc::clone(p));
+        }
+        let timeout = svc.asr_timeout(&TimeoutConfig::default());
+        let p: Arc<dyn AsrProvider> = build_cloud_asr(svc, &self.keys, &self.http, timeout)
+            .map_err(FfiError::from)?
+            .ok_or(FfiError::Unsupported)?
+            .into();
+        cache.insert(svc.id.clone(), Arc::clone(&p));
+        Ok(p)
+    }
+
+    /// The text provider for `svc` and `purpose`, built once with the longest text timeout
+    /// ([`TRANSLATE_TIMEOUT_MS`]); polish enforces its shorter, length-based limit around it.
+    fn llm_provider(
+        &self,
+        svc: &CloudService,
+        purpose: CloudUse,
+    ) -> Result<Arc<dyn LlmProvider>, FfiError> {
+        let mut cache = self.providers.llm.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (svc.id.clone(), purpose);
+        if let Some(p) = cache.get(&key) {
+            return Ok(Arc::clone(p));
+        }
+        let stage = match purpose {
+            CloudUse::Polish => Stage::Polish,
+            _ => Stage::Translate,
+        };
+        let p: Arc<dyn LlmProvider> = build_cloud_llm(
+            svc,
+            &self.keys,
+            &self.http,
+            Duration::from_millis(TRANSLATE_TIMEOUT_MS),
+            stage,
+        )
+        .map_err(FfiError::from)?
+        .ok_or(FfiError::Unsupported)?
+        .into();
+        cache.insert(key, Arc::clone(&p));
+        Ok(p)
+    }
+
     #[cfg(test)]
     pub(crate) fn has_key(&self, id: &str) -> bool {
         matches!(self.keys.get(id), Ok(Some(_)))
@@ -417,10 +566,7 @@ impl Registry {
         }
         let svc = self.service(service_id)?;
         self.check_use(svc, CloudUse::Asr)?;
-        let timeout = svc.asr_timeout(&TimeoutConfig::default());
-        let asr: Box<dyn AsrProvider> = build_cloud_asr(svc, &self.keys, &self.http, timeout)
-            .map_err(FfiError::from)?
-            .ok_or(FfiError::Unsupported)?;
+        let asr = self.asr_provider(svc)?;
         let clip = AudioClip {
             samples: pcm_le
                 .as_chunks::<2>()
@@ -443,15 +589,7 @@ impl Registry {
         }
         let svc = self.service(service_id)?;
         self.check_use(svc, CloudUse::Translate)?;
-        let llm: Box<dyn LlmProvider> = build_cloud_llm(
-            svc,
-            &self.keys,
-            &self.http,
-            Duration::from_millis(TRANSLATE_TIMEOUT_MS),
-            Stage::Translate,
-        )
-        .map_err(FfiError::from)?
-        .ok_or(FfiError::Unsupported)?;
+        let llm = self.llm_provider(svc, CloudUse::Translate)?;
         let out = llm
             .complete(&prompts::translate(&[]), &prompts::wrap_transcript(text))
             .await
@@ -474,10 +612,7 @@ impl Registry {
         let svc = self.service(service_id)?;
         self.check_use(svc, CloudUse::Polish)?;
         let limit = Duration::from_millis(polish_timeout_ms(text.chars().count()));
-        let llm: Box<dyn LlmProvider> =
-            build_cloud_llm(svc, &self.keys, &self.http, limit, Stage::Polish)
-                .map_err(FfiError::from)?
-                .ok_or(FfiError::Unsupported)?;
+        let llm = self.llm_provider(svc, CloudUse::Polish)?;
         let out = tokio::time::timeout(
             limit,
             llm.complete(&prompts::polish(&[]), &prompts::wrap_transcript(text)),
@@ -857,7 +992,7 @@ mod tests {
 #[cfg(test)]
 mod cloud_tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1073,6 +1208,169 @@ mod cloud_tests {
             );
             assert_eq!(run(r.translate("好", "g")).unwrap(), "Good.");
         });
+    }
+
+    /// Mounts: 400 for a POST whose JSON body has `field` (top level, or in `generationConfig`),
+    /// `ok` otherwise.
+    fn reject_field(
+        server: &MockServer,
+        rt: &tokio::runtime::Runtime,
+        field: &'static str,
+        ok: Value,
+    ) {
+        rt.block_on(async {
+            Mock::given(method("POST"))
+                .and(move |r: &wiremock::Request| {
+                    serde_json::from_slice::<Value>(&r.body).is_ok_and(|b| {
+                        b.get(field).is_some() || b["generationConfig"].get(field).is_some()
+                    })
+                })
+                .respond_with(ResponseTemplate::new(400))
+                .with_priority(1)
+                .mount(server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(ok))
+                .mount(server)
+                .await;
+        });
+    }
+
+    fn post_count(server: &MockServer, rt: &tokio::runtime::Runtime) -> usize {
+        rt.block_on(server.received_requests()).unwrap().len()
+    }
+
+    /// Providers are kept per registry, so a rejected thinking field is learnt once: the
+    /// second utterance sends one request (one audio upload), not two.
+    #[test]
+    fn rejected_thinking_field_is_remembered_across_calls() {
+        with_server(|server, rt| {
+            reject_field(
+                server,
+                rt,
+                "thinkingConfig",
+                json!({"candidates": [{"content": {"parts": [{"text": "好"}]}, "finishReason": "STOP"}]}),
+            );
+            let base = format!("{}/v1beta", server.uri());
+            let r = Registry::from_cloud(
+                vec![cfg("g", CloudProvider::Gemini, Some(&base))],
+                keys("g", "AIza-1"),
+            )
+            .unwrap();
+            for _ in 0..2 {
+                assert_eq!(run(r.transcribe(vec![9; PCM], 16000, "g")).unwrap(), "好");
+            }
+            assert_eq!(post_count(server, rt), 3);
+        });
+        with_server(|server, rt| {
+            reject_field(
+                server,
+                rt,
+                "chat_template_kwargs",
+                json!({"choices": [{"message": {"role": "assistant", "content": "Good."}}]}),
+            );
+            let base = format!("{}/v1", server.uri());
+            let mut c = cfg("c", CloudProvider::Custom, Some(&base));
+            c.uses = vec![CloudUse::Translate, CloudUse::Polish];
+            let r = Registry::from_cloud(vec![c], HashMap::new()).unwrap();
+            for _ in 0..2 {
+                assert_eq!(run(r.translate("好", "c")).unwrap(), "Good.");
+            }
+            assert_eq!(post_count(server, rt), 3);
+            // Polish has its own provider: it learns once too.
+            for _ in 0..2 {
+                run(r.polish("好", "c")).unwrap();
+            }
+            assert_eq!(post_count(server, rt), 6);
+        });
+    }
+
+    #[test]
+    fn model_list_is_split_per_purpose() {
+        with_server(|server, rt| {
+            rt.block_on(
+                Mock::given(method("GET"))
+                    .and(path("/v1beta/models"))
+                    .and(header("x-goog-api-key", "AIza-1"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models": [
+                        {"name": "models/gemini-3.6-flash", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemma-4-27b-it", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.1-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.8-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]}
+                    ]})))
+                    .mount(server),
+            );
+            let base = format!("{}/v1beta", server.uri());
+            let r = Registry::from_cloud(
+                vec![cfg("g", CloudProvider::Gemini, Some(&base))],
+                keys("g", "AIza-1"),
+            )
+            .unwrap();
+            let m = run(r.models("g")).unwrap();
+            assert_eq!(
+                m.asr,
+                [
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.6-flash",
+                    "gemini-3.1-flash-lite"
+                ]
+            );
+            assert_eq!(
+                m.text,
+                [
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.6-flash",
+                    "gemma-4-27b-it",
+                    "gemini-3.1-flash-lite"
+                ]
+            );
+            // Only the list was asked for: no audio or text was sent.
+            let reqs = rt.block_on(server.received_requests()).unwrap();
+            assert!(reqs.iter().all(|r| r.method.as_str() == "GET"));
+        });
+    }
+
+    #[test]
+    fn model_list_errors_and_missing_list() {
+        with_server(|server, rt| {
+            rt.block_on(
+                Mock::given(method("GET"))
+                    .and(path("/bad/models"))
+                    .respond_with(ResponseTemplate::new(401))
+                    .mount(server),
+            );
+            let bad = format!("{}/bad", server.uri());
+            let none = format!("{}/none", server.uri());
+            let mut keys = keys("o", "sk-1");
+            keys.insert("c".into(), "k".into());
+            let r = Registry::from_cloud(
+                vec![
+                    cfg("o", CloudProvider::Openai, Some(&bad)),
+                    cfg("c", CloudProvider::Custom, Some(&none)),
+                ],
+                keys,
+            )
+            .unwrap();
+            assert_eq!(run(r.models("o")).unwrap_err(), FfiError::Unauthorized);
+            // A server without `/models` (404) just has nothing to offer.
+            let m = run(r.models("c")).unwrap();
+            assert!(m.asr.is_empty() && m.text.is_empty());
+            assert_eq!(run(r.models("x")).unwrap_err(), FfiError::UnknownService);
+        });
+    }
+
+    #[test]
+    fn openai_models_split_recognition_from_text() {
+        let ids: Vec<String> = ["gpt-6-luna", "whisper-1", "gpt-transcribe"]
+            .map(String::from)
+            .to_vec();
+        let (asr, text) = models_by_purpose(CloudKind::OpenAi, &ids);
+        assert_eq!(asr, ["gpt-transcribe", "whisper-1"]);
+        assert_eq!(text, ["gpt-6-luna"]);
+        let (asr, text) = models_by_purpose(CloudKind::Claude, &["claude-haiku-5-5".into()]);
+        assert!(asr.is_empty());
+        assert_eq!(text, ["claude-haiku-5-5"]);
     }
 
     #[test]

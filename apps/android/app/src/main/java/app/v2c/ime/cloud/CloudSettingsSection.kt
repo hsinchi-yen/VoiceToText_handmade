@@ -4,12 +4,15 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import app.v2c.ime.R
 import app.v2c.ime.asr.SharedPrefsSourcePrefs
 import app.v2c.ime.asr.SourcePrefs
+import app.v2c.ime.ffi.CloudModelChoices
 import app.v2c.ime.ffi.CloudUse
 import app.v2c.ime.ffi.UniffiV2cFfi
 import app.v2c.ime.ffi.V2cFfi
@@ -252,7 +256,7 @@ private fun ProviderEditor(
     saved: CloudServiceSettings?,
     repo: CloudRepository,
     savedKeyHint: String?,
-    onTest: suspend (CloudServiceSettings, String?) -> List<UseTestResult>,
+    onTest: suspend (CloudServiceSettings, String?) -> DraftTest,
     onSave: suspend (CloudServiceSettings, String?) -> Boolean,
     onRemove: () -> Unit,
 ) {
@@ -267,6 +271,8 @@ private fun ProviderEditor(
     var baseUrl by remember(kind) { mutableStateOf(start.baseUrl) }
     var testing by remember(kind) { mutableStateOf(false) }
     var results by remember(kind) { mutableStateOf<List<UseTestResult>>(emptyList()) }
+    // The service's model list, read by a passing connection test; fills the model pickers.
+    var choices by remember(kind) { mutableStateOf<CloudModelChoices?>(null) }
     var problem by remember(kind) { mutableStateOf<DraftProblem?>(null) }
     var savedNote by remember(kind) { mutableStateOf(false) }
     var saveFailed by remember(kind) { mutableStateOf(false) }
@@ -301,7 +307,11 @@ private fun ProviderEditor(
         if (kind == CloudKind.CUSTOM) {
             OutlinedTextField(
                 value = baseUrl,
-                onValueChange = { baseUrl = it },
+                onValueChange = {
+                    baseUrl = it
+                    // Another endpoint has another list.
+                    choices = null
+                },
                 label = { Text(stringResource(R.string.cloud_base_url_label)) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -310,7 +320,11 @@ private fun ProviderEditor(
         // Step: paste the key (masked; only the last four characters of a saved key are shown).
         OutlinedTextField(
             value = key,
-            onValueChange = { key = it },
+            onValueChange = {
+                key = it
+                // A different key may see different models; test again to refresh the list.
+                choices = null
+            },
             label = { Text(stringResource(R.string.cloud_key_label)) },
             placeholder = {
                 Text(
@@ -327,21 +341,19 @@ private fun ProviderEditor(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth(),
         )
-        // Step: models (pre-filled with the suggested ones).
-        OutlinedTextField(
+        // Step: models (pre-filled with the suggested ones; after a passing test, pick from the list).
+        ModelField(
             value = model,
             onValueChange = { model = it },
-            label = { Text(stringResource(R.string.cloud_model_label)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            label = stringResource(R.string.cloud_model_label),
+            options = choices?.text.orEmpty(),
         )
         if (kind.supportsAsr) {
-            OutlinedTextField(
+            ModelField(
                 value = asrModel,
                 onValueChange = { asrModel = it },
-                label = { Text(stringResource(R.string.cloud_asr_model_label)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                label = stringResource(R.string.cloud_asr_model_label),
+                options = choices?.asr.orEmpty(),
             )
         } else {
             Text(
@@ -351,6 +363,13 @@ private fun ProviderEditor(
             )
         }
 
+        if (choices != null) {
+            Text(
+                stringResource(R.string.cloud_models_pick_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         problem?.let {
             Text(stringResource(it.message), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
@@ -389,7 +408,9 @@ private fun ProviderEditor(
                         val d = draft()
                         val typed = key
                         scope.launch {
-                            results = onTest(d, typed)
+                            val test = onTest(d, typed)
+                            results = test.results
+                            choices = test.models
                             testing = false
                         }
                     }
@@ -412,6 +433,45 @@ private fun ProviderEditor(
             ) { Text(stringResource(R.string.cloud_save)) }
             if (saved != null) {
                 TextButton(onClick = onRemove) { Text(stringResource(R.string.cloud_remove)) }
+            }
+        }
+    }
+}
+
+/**
+ * A model name field that also offers [options] (the service's model list) in a menu; typing any
+ * other name still works. Without options it is a plain text field.
+ */
+@Composable
+private fun ModelField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    options: List<String>,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            singleLine = true,
+            trailingIcon = if (options.isEmpty()) {
+                null
+            } else {
+                { TextButton(onClick = { open = true }) { Text(stringResource(R.string.cloud_models_pick)) } }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { m ->
+                DropdownMenuItem(
+                    text = { Text(m) },
+                    onClick = {
+                        open = false
+                        onValueChange(m)
+                    },
+                )
             }
         }
     }

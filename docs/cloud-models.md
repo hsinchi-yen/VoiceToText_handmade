@@ -37,23 +37,31 @@ v2c 預設全部在本機執行；雲端是選用的。這份文件說明 Google
 | 語音辨識 | `gpt-transcribe` | 支援中英夾雜；v2c 不指定語言，讓模型自己判斷 |
 | 潤飾、中翻英 | `gpt-6-luna` | 快速的小模型 |
 
-要更換時，在精靈第 4 步的下拉清單裡選；原則是語音辨識選名稱含 `transcribe` 的模型、文字選標示為快速／小型（mini、nano 之類）的模型。
+要更換時，在精靈第 4 步的下拉清單裡選：語音辨識欄只列出名稱含 `transcribe` 或 `whisper` 的模型，文字欄列出其他模型；文字選標示為快速／小型（mini、nano 之類）的模型。
 
 ### Google Gemini（語音辨識、潤飾、中翻英）
 
-| 用途 | 精靈預設模型 | 說明 |
-|------|--------------|------|
-| 語音辨識 | `gemini-3.6-flash` | 一個金鑰同時做辨識與文字；音訊以 WAV 直接送出 |
-| 潤飾、中翻英 | `gemini-3.6-flash` | 同上 |
+一把金鑰同時做語音辨識與文字，但兩個用途**建議用不同的模型**：
 
-選擇原則：用名稱含 **Flash**（或更輕的 Flash-Lite）的模型；Pro 系列較慢，不適合即時輸入。免費方案的資料可能被 Google 用於改善服務，在意隱私請用付費方案。
+| 用途 | 精靈預設模型 | 實測延遲（2026-11-15，免費方案） | 說明 |
+|------|--------------|----------------------------------|------|
+| 語音辨識 | `gemini-3.5-flash-lite` | 4～8 秒的句子，中位數約 2.2 秒（14 次中 3 次超過 5 秒）；要更快可改 `gemini-3.1-flash-lite`（約 1.5 秒） | 音訊以 WAV 直接送出 |
+| 潤飾、中翻英 | `gemini-3.5-flash-lite` | 短句約 0.5～1 秒 | 3.5 系列最快的文字模型 |
+
+- `gemini-3.5-flash-lite` 也能做語音辨識（同一批測試中位數約 2.2 秒，14 次中 3 次超過 5 秒），想兩個用途都用 3.5 系列可以選它。
+- **不建議** `gemini-3.6-flash`、`gemini-3.7-flash`、`gemini-3.8-flash` 等非 Lite 的 Flash 模型：它們預設會先「思考」，即使 v2c 關掉思考，`gemini-3.6-flash` 實測仍要 18～25 秒，一定超過文字的 3 秒上限；免費方案每天也只有約 20 次請求。
+- **不支援** `gemini-3.5-transcribe`：它不接受 v2c 送出的辨識指示（Google 回「Developer instruction is not enabled for this model」）。
+- Pro 系列較慢，不適合即時輸入。
+- 名稱含 `tts` 的是「文字轉語音」模型（把文字念出來），v2c 用不到；精靈的清單不會列出。
+
+設定方式、免費方案的限制與常見錯誤，見 [cloud-setup.md〈Google Gemini 的設定和其他家不一樣〉](cloud-setup.md#google-gemini-的設定和其他家不一樣)。
 
 ## 3. 推薦組合
 
 | 情境 | 語音辨識 | 潤飾 | 中翻英 |
 |------|----------|------|--------|
 | **有 NVIDIA 顯示卡（建議）** | 本機 Breeze | Claude `claude-haiku-5-5` | Claude `claude-haiku-5-5` |
-| 沒有顯示卡、想要準確 | Gemini `gemini-3.6-flash` 或 OpenAI `gpt-transcribe` | 同一家的文字模型 | 同一家的文字模型 |
+| 沒有顯示卡、想要準確 | Gemini `gemini-3.5-flash-lite` 或 OpenAI `gpt-transcribe` | 同一家的文字模型（Gemini 為 `gemini-3.5-flash-lite`） | 同一家的文字模型 |
 | 只想付一家 | OpenAI 或 Gemini 全部三項 | ← | ← |
 | 翻譯品質優先 | 本機 Breeze | Claude `claude-haiku-5-5` | Claude `claude-sonnet-5-5` |
 | 公司內有自架伺服器 | 見 [lan-server-guide.md](lan-server-guide.md) | ← | ← |
