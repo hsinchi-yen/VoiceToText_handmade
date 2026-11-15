@@ -289,9 +289,9 @@
 - [x] 組態檔：手機匯入套用 `route.polish` 與各用途的雲端服務、匯出寫出 `polish`
 - [x] 文件：`v2cplan.md`、`tasks/plan.md` 第 8（新增 8.4）與 14 節、`docs/android-install.md`、`docs/config-file.md`、`crates/v2c-ffi/ANDROID.md`
 - [x] 驗證：`cargo test --workspace`、clippy、fmt；Android `assembleDebug lint testDebugUnitTest --rerun-tasks`（282 項單元測試，原 249 項）
-- [ ] 獨立審查（只給 diff＋計畫）
-- [ ] 🧑 合併前核准：`v2c-ffi` 介面變更（`polish`、`strip_fillers`、`CloudUse::Polish`、`export_config_file` 多 `polish_id`、`ConfigFilePreview.polish_service`）
-- [ ] 🧑 實機試用：見 `tasks/human-checklist.md`「Android 潤飾與各用途由誰處理」
+- [x] 獨立審查（只給 diff＋計畫）
+- [x] 🧑 合併前核准：`v2c-ffi` 介面變更（`polish`、`strip_fillers`、`CloudUse::Polish`、`export_config_file` 多 `polish_id`、`ConfigFilePreview.polish_service`）
+- [x] 🧑 實機試用：見 `tasks/human-checklist.md`「Android 潤飾與各用途由誰處理」（2026-11-15 使用者回報測試沒問題，已合併）
 
 ## Google Gemini 相容性＋模型選擇（2026-11-15，分支 `t1.x-gemini-compat`，基於 `t2.x-android-routes`）
 > 起因：自訂相容端點接 Gemini 一律 HTTP 400（`chat_template_kwargs`）；Gemini 3 Flash 預設思考，回空白或超時；建議模型 `gemini-3.6-flash` 實測 18～25 秒。
@@ -301,6 +301,6 @@
 - [x] 桌面精靈：填 Gemini 相容網址時不再提示「網址通常以 /v1 結尾」，改顯示 Gemini 說明
 - [x] 文件：`docs/cloud-models.md` Gemini 段、`docs/cloud-setup.md`〈Google Gemini 的設定和其他家不一樣〉（內建服務、自訂端點、語音辨識與 TTS 的差別、免費方案）、`tasks/plan.md` 第 6.2 與 8.3 節、`crates/v2c-ffi/ANDROID.md`
 - [x] 驗證：`cargo test --workspace`、clippy、fmt；桌面 `npm test`、`npm run check`；Android `assembleDebug lint testDebugUnitTest`（284 項單元測試）
-- [ ] 獨立審查（只給 diff）
-- [ ] 🧑 合併前核准：`v2c-ffi` 介面變更（新增 `cloud_models(service_id)`、`CloudModelChoices`）
-- [ ] 🧑 實機試用：桌面精靈與手機設定頁用 Gemini 金鑰測試連線、從清單選模型、說幾句話
+- [x] 獨立審查（只給 diff）
+- [x] 🧑 合併前核准：`v2c-ffi` 介面變更（新增 `cloud_models(service_id)`、`CloudModelChoices`）
+- [x] 🧑 實機試用：桌面精靈與手機設定頁用 Gemini 金鑰測試連線、從清單選模型、說幾句話（2026-11-15 使用者回報測試沒問題，已合併）
