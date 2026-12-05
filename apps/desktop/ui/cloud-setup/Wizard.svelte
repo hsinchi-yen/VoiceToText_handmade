@@ -99,6 +99,12 @@
     draft.asr_model = k.suggested_asr_model ?? "";
     draft.llm_model = k.suggested_llm_model ?? "";
     draft.base_url = "";
+    // One Grok key covers recognition + polish + translate; pre-check so step 6 is one glance.
+    if (kind === "xai") {
+      purposes = { asr: true, polish: true, translate: true };
+    } else {
+      purposes = { asr: false, polish: false, translate: false };
+    }
     result = null;
     modelList = null;
     message = "";
@@ -317,6 +323,12 @@
     <p class="hint">金鑰只存在{pick(" Windows 認證管理員", " GNOME 登入鑰匙圈")}，不會寫進設定檔，畫面上也只顯示末 4 碼。</p>
   {:else if step === 4}
     <h2>選擇模型</h2>
+    {#if draft.kind === "xai"}
+      <Banner variant="info">
+        語音辨識請用 <code>grok-voice-transcribe-2.0</code>；潤飾／翻譯建議
+        <code>grok-4.3</code>（已關推理，適合短句）。結果會打字進游標。
+      </Banner>
+    {/if}
     {#if busy}<p class="hint">正在讀取模型清單…</p>{/if}
     {#if modelNote}<p class="hint">{modelNote}，請自行輸入模型名稱。</p>{/if}
     <datalist id="cloud-asr-models">

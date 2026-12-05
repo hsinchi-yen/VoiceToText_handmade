@@ -27,8 +27,8 @@ android {
         applicationId = "app.v2c.ime"
         minSdk = 28
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "1.12.0"
     }
 
     signingConfigs {

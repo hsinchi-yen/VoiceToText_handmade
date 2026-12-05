@@ -305,4 +305,13 @@ agent 做完自己的部分後會在這裡新增項目，然後停下來等你�
   4. 要 GPU（CUDA）版安裝檔，得在有 NVIDIA 顯示卡、裝了 CUDA 12 以上的電腦上建；沒有顯示卡的電腦只能建 CPU 版（只有 SenseVoice）
 - [x] Windows：重建安裝檔後套用 TN（或 RD）預設組態，三個服務都顯示「自動偵測」；服務頁三個服務測試連線全過（步驟見 `windows_handover.md` 第 5 節）（2026-11-24 CPU 版，TN）
 - [x] Windows：按住熱鍵說中文、用翻譯熱鍵說中文都正常；日誌 `llm_ms` 約 0.3～0.5 秒、沒有 `PolishFellBack`（2026-11-24：潤飾 373 ms、翻譯 209 ms，0 次退回）
-- [ ] Android：重建 APK 後在手機上用 TN／RD 服務各說一句
+- [ ] Android：安裝 2026-11-25 重建的 `releases/v2c_0.3.0_android.apk`（正式簽章，可直接覆蓋舊的正式版；手機上若是 debug 版要先解除安裝），在手機上用 TN／RD 服務各說一句
+- [ ] Windows GPU 版（2026-11-25 重建的 `releases/v2c_0.3.0_x64-setup.exe`，458.3 MiB）：先關掉正在用的 v2c 再安裝，照 `windows_handover.md` 第 5 節做一次（套用 TN 或 RD 預設組態看到「自動偵測」、三個服務測試連線、熱鍵說中文、翻譯熱鍵說中文、日誌沒有 `PolishFellBack`）；另外用本機 Breeze／TEA-ASR 各說一句，確認 CUDA 版本機辨識正常
+
+## 1.12.0 — xAI Grok（需你的 XAI_API_KEY）
+
+安裝檔：`releases/v2c_1.12.0_x64-setup.exe`；Android：`releases/v2c_1.12.0_android.apk`（SHA-256 見 `releases/SHA256SUMS.txt`）。本版不做 TTS 播放，結果仍打字進游標。
+
+- [ ] Windows：服務 → 新增服務 →「xAI Grok」→ 貼金鑰 → 模型為 `grok-voice-transcribe-2.0`／`grok-4.3` → 測試連線通過（辨識＋文字）→ 儲存；用途預勾辨識／潤飾／中翻英
+- [ ] Windows：開潤飾後按住右 Ctrl 說中文；右 Ctrl+Shift 說中文應出英文；日誌有 `asr_ms`／`llm_ms`、無辨識文字、無 `PolishFellBack`（或次數合理）
+- [ ] Android：服務分頁選「xAI Grok」、貼金鑰、測試連線、儲存；各用途可指到 Grok；說話與中翻英正常；`adb logcat` 無金鑰與辨識文字

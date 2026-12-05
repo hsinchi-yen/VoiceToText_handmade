@@ -56,7 +56,7 @@
   {:else}
     <div class="list">
       {#each rows as r (r.label)}
-        <ListItem headline={r.use.text} supporting={r.use.note ? `${r.label}・${r.use.note}` : r.label}>
+        <ListItem headline={`${r.label}：${r.use.text}`} supporting={r.use.note || "實際執行中的設定"}>
           {#snippet leading()}<span class="badge" class:warn={r.use.warn}><Icon name={r.use.warn ? "warning" : r.icon} size={20} /></span>{/snippet}
         </ListItem>
       {/each}

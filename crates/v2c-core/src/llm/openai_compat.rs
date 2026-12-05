@@ -44,7 +44,9 @@ const STALE_RETRY_WINDOW: Duration = Duration::from_millis(500);
 /// Chinese is about 1-2 tokens per character; English translation of Chinese runs a bit longer.
 const TOKENS_PER_CHAR: usize = 3;
 const TOKEN_HEADROOM: usize = 64;
-const MIN_MAX_TOKENS: usize = 64;
+/// Floor raised above a bare 64 so a brief reasoning spill (or Grok leftover tokens) still
+/// leaves room for the polished sentence.
+const MIN_MAX_TOKENS: usize = 128;
 const MAX_MAX_TOKENS: usize = 4096;
 
 /// [`LlmProvider`] for an OpenAI-compatible `/chat/completions` endpoint.
@@ -282,12 +284,18 @@ enum ThinkingOff {
     /// `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`, while `"none"` is rejected by
     /// `gemini-3.5-flash-lite` (`400 INVALID_ARGUMENT`).
     ReasoningEffort,
+    /// `reasoning_effort: "none"`, for xAI Grok chat. Flagship Grok models reason by default;
+    /// `grok-4.3` accepts `"none"`. Models that reject `"none"` get a 400 → retry without the
+    /// field (see `send_chat`).
+    ReasoningEffortNone,
     /// No field: official cloud APIs that reject unknown fields.
     Omit,
 }
 
 /// Gemini's OpenAI-compatible endpoint lives on this host (`/v1beta/openai`).
 const GEMINI_HOST: &str = "generativelanguage.googleapis.com";
+/// xAI Grok chat: needs `reasoning_effort: "none"` for short polish (not in [`CLOUD_HOSTS`]).
+const XAI_HOST: &str = "api.x.ai";
 /// Official cloud APIs (and their subdomains) that get no thinking field at all.
 const CLOUD_HOSTS: &[&str] = &[
     "api.openai.com",
@@ -296,7 +304,6 @@ const CLOUD_HOSTS: &[&str] = &[
     "api.groq.com",
     "api.deepseek.com",
     "api.mistral.ai",
-    "api.x.ai",
     "api.together.xyz",
     "api.fireworks.ai",
     "openrouter.ai",
@@ -312,6 +319,8 @@ fn thinking_off_for(base_url: &str) -> ThinkingOff {
     let is = |h: &str| host == h || host.strip_suffix(h).is_some_and(|rest| rest.ends_with('.'));
     if is(GEMINI_HOST) {
         ThinkingOff::ReasoningEffort
+    } else if is(XAI_HOST) {
+        ThinkingOff::ReasoningEffortNone
     } else if CLOUD_HOSTS.iter().any(|h| is(h)) {
         ThinkingOff::Omit
     } else {
@@ -365,6 +374,7 @@ fn with_thinking<'a>(body: &ChatRequest<'a>, thinking: ThinkingOff) -> ChatReque
             None,
         ),
         ThinkingOff::ReasoningEffort => (None, Some("minimal")),
+        ThinkingOff::ReasoningEffortNone => (None, Some("none")),
         ThinkingOff::Omit => (None, None),
     };
     ChatRequest {
@@ -490,14 +500,32 @@ impl OpenAiCompatLlm {
             .post_chat(&with_thinking(&body, thinking), self.timeout)
             .await?;
         // A strict server rejects a field it does not know (or a model rejects the thinking
-        // level) with 400: try once more without it, and remember if that worked. The retry
-        // gets only what is left of the timeout.
+        // level) with 400. For xAI `"none"`, try `"low"` once (flagship Grok rejects none),
+        // then fall back to omitting the field. Other hosts: drop the field immediately.
+        // The retry gets only what is left of the timeout; success without the field is
+        // remembered so later calls skip the 400 round-trip.
         if thinking != ThinkingOff::Omit && resp.status() == reqwest::StatusCode::BAD_REQUEST {
             let rest = self.timeout.saturating_sub(started.elapsed());
             if rest.is_zero() {
                 return Err(self.timeout_err());
             }
-            resp = self.post_chat(&body, rest).await?;
+            if thinking == ThinkingOff::ReasoningEffortNone {
+                let low = ChatRequest {
+                    reasoning_effort: Some("low"),
+                    ..with_thinking(&body, ThinkingOff::Omit)
+                };
+                resp = self.post_chat(&low, rest).await?;
+                if resp.status() != reqwest::StatusCode::BAD_REQUEST {
+                    return Ok(resp);
+                }
+                let rest = self.timeout.saturating_sub(started.elapsed());
+                if rest.is_zero() {
+                    return Err(self.timeout_err());
+                }
+                resp = self.post_chat(&body, rest).await?;
+            } else {
+                resp = self.post_chat(&body, rest).await?;
+            }
             if resp.status().is_success() {
                 self.thinking_rejected.store(true, Ordering::Relaxed);
             }
@@ -746,7 +774,9 @@ mod tests {
     #[test]
     fn max_tokens_scales_and_is_bounded() {
         assert_eq!(max_tokens_for(""), MIN_MAX_TOKENS);
-        assert_eq!(max_tokens_for("我們後天見面"), 6 * 3 + 64);
+        // Short phrases sit under the floor.
+        assert_eq!(max_tokens_for("我們後天見面"), MIN_MAX_TOKENS);
+        assert_eq!(max_tokens_for(&"字".repeat(100)), 100 * TOKENS_PER_CHAR + TOKEN_HEADROOM);
         assert_eq!(max_tokens_for(&"字".repeat(100_000)), MAX_MAX_TOKENS);
     }
 
@@ -962,6 +992,8 @@ mod wire_tests {
             ("https://api.openai.com/v1", Omit),
             ("https://my-res.openai.azure.com/openai/v1", Omit),
             ("https://openrouter.ai/api/v1", Omit),
+            ("https://api.x.ai/v1", ReasoningEffortNone),
+            ("https://api.x.ai/v1/", ReasoningEffortNone),
             // Only the host itself or a real subdomain counts.
             ("https://evilapi.openai.com/v1", TemplateKwargs),
             ("https://api.openai.com.example.net/v1", TemplateKwargs),
@@ -1049,6 +1081,17 @@ mod wire_tests {
                 .collect();
             assert_eq!(has, [true, false, false], "{field}");
         }
+        // xAI: `"none"` → `"low"` → omit (both effort values rejected here).
+        let server = server_rejecting("reasoning_effort", reply("好。")).await;
+        let llm = with(&server, ThinkingOff::ReasoningEffortNone);
+        assert_eq!(llm.complete(SYSTEM, USER).await.unwrap(), "好。");
+        assert_eq!(llm.clone().complete(SYSTEM, USER).await.unwrap(), "好。");
+        let has: Vec<bool> = bodies(&server)
+            .await
+            .iter()
+            .map(|b| b.get("reasoning_effort").is_some())
+            .collect();
+        assert_eq!(has, [true, true, false, false]);
     }
 
     #[tokio::test]

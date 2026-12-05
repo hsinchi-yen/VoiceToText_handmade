@@ -7,24 +7,26 @@
 - 有 NVIDIA 顯示卡時使用 **Breeze-ASR-25**（台灣中文最準）；沒有時使用 **SenseVoice-Small**（CPU）。
 - 潤飾（去贅字、全形標點、確保繁體）與中翻英使用你自己的 **LM Studio**（選用）；也可以交給服務（公司區網的預設組態、或 Gemini 等雲端，選用）。
 
-目前版本：0.3.0（Windows、Android、Linux 三個平台；Windows 版未簽章，Linux 測試中）。
+目前版本：1.12.0（Windows、Android、Linux 三個平台；Windows 版未簽章，Linux 測試中）。
 
 ## 最短路徑
 
-1. 執行安裝檔 `v2c_0.3.0_x64-setup.exe`（見下方〈安裝〉）。
+1. 執行安裝檔 `v2c_1.12.0_x64-setup.exe`（見下方〈安裝〉）。
 2. 第一次開啟會進入「初次設定」：下載語音模型、測試麥克風，約幾分鐘。
    公司區網有現成伺服器的話，也可以改在「首頁 → 套用預設組態」一鍵設好（見 [docs/cloud-setup.md](docs/cloud-setup.md)）。
 3. 在任何輸入框按住 **右 Ctrl** 說話，放開就會出字。
 
-## 0.3.0 新功能
+## 1.12.0 新功能
 
-- **更快**：Breeze 語音辨識在短句上約快 32%（依錄音長度調整運算量，錯字率沒有變差）；啟動到「語音辨識就緒」約從 4.9 秒縮短到 2.7 秒（視窗建立前就開始載入模型，暖機改在背景進行，剛啟動就說的第一句可能多等不到 1 秒）。以上為開發機（RTX 2060）實測，你的電腦會有差異。
-- **Claude 潤飾更省**：使用 Claude 潤飾時會啟用提示快取（prompt caching），輸入較便宜、較快；中翻英的提示通常太短（低於快取門檻），多半不會被快取，但不影響結果。
-- **Android 雲端服務**：可設定 Gemini、OpenAI、Claude 或自訂端點，離開公司區網也能辨識與中翻英；金鑰以 Android Keystore 加密。辨識順序為區網 → 雲端 → 手機本地。見 [docs/android-install.md](docs/android-install.md)。
-- **匯出／匯入設定**：桌面版「設定 → 進階 → 匯出／匯入設定」，Android 的雲端服務區塊也有；檔案不含金鑰，匯入前會先預覽。「套用預設組態 → 從檔案載入」也走同一個預覽。手寫規則見 [docs/config-file.md](docs/config-file.md)。
-- Windows、Android、Linux 版本號統一為 0.3.0。
+- **xAI Grok**：精靈與 Android 雲端設定可直接新增 Grok。語音辨識用 `grok-voice-transcribe-2.0`（官方 `/v1/stt`），潤飾／中翻英用 `grok-4.3`（關推理）。結果仍打字進游標（本版不做 TTS 播放）。見 [docs/cloud-models.md](docs/cloud-models.md)。
+- **設定更直覺**：服務清單用途標籤更清楚；「目前使用中」一眼看出辨識／潤飾／翻譯各是誰；選 Grok 時預先勾選三個用途。
 
-> 介面再精簡（下一版）：首頁只留狀態與「套用預設組態」；「目前使用中」移到「服務」頁頂端；「設定」主畫面只留麥克風與一般（潤飾、開機自動啟動），其餘在「進階」，熱鍵時間、顯示卡記憶體、麥克風模式在「進階 → 專家」。浮動指示條改成金黃色：錄音波形由左往右流動（不受 Windows「動畫效果」設定影響），處理中是逐漸填滿、完成時發光的金色圓球。
+## 0.3.0 有什麼新的
+
+- **更快**：Breeze 語音辨識在短句上約快 32%；啟動到「語音辨識就緒」約從 4.9 秒縮短到 2.7 秒（開發機 RTX 2060 實測）。
+- **Claude 潤飾更省**：提示快取（prompt caching）。
+- **Android 雲端服務**：Gemini、OpenAI、Claude 或自訂端點；金鑰以 Android Keystore 加密。
+- **匯出／匯入設定**：見 [docs/config-file.md](docs/config-file.md)。
 
 ## 0.2.0 有什麼新的
 
@@ -50,7 +52,7 @@
 
 ## 安裝
 
-1. 取得安裝檔 `v2c_0.3.0_x64-setup.exe`。安裝檔約 480 MB（458 MiB），**不放在 GitHub 上**，請在自己的 Windows 電腦用一鍵腳本產生（見下方「[從原始碼建置](#從原始碼建置)」）：
+1. 取得安裝檔 `v2c_1.12.0_x64-setup.exe`。安裝檔約 480 MB（458 MiB），**不放在 GitHub 上**，請在自己的 Windows 電腦用一鍵腳本產生（見下方「[從原始碼建置](#從原始碼建置)」）：
    ```powershell
    powershell -ExecutionPolicy Bypass -File tools\build-windows.ps1
    ```

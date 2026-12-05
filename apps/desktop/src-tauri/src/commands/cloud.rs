@@ -61,6 +61,7 @@ const MAIN_WINDOW: &str = "main";
 const KEY_PAGE_GEMINI: &str = "https://aistudio.google.com/apikey";
 const KEY_PAGE_OPENAI: &str = "https://platform.openai.com/api-keys";
 const KEY_PAGE_CLAUDE: &str = "https://platform.claude.com/settings/keys";
+const KEY_PAGE_XAI: &str = "https://console.x.ai/team/default/api-keys";
 
 /// Serialises this module's read-modify-write of `config.toml`.
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
@@ -230,6 +231,10 @@ pub fn models_by_purpose(kind: CloudKind, models: &[String]) -> (Vec<String>, Ve
         let m = lower(m);
         m.contains("transcribe") || m.contains("whisper")
     };
+    let xai_speech = |m: &String| {
+        let m = lower(m);
+        m.contains("transcribe") || m.contains("voice")
+    };
     let (asr, llm): (Vec<String>, Vec<String>) = match kind {
         CloudKind::Gemini => (
             models
@@ -242,6 +247,10 @@ pub fn models_by_purpose(kind: CloudKind, models: &[String]) -> (Vec<String>, Ve
         CloudKind::OpenAi => (
             models.iter().filter(|m| speech_only(m)).cloned().collect(),
             models.iter().filter(|m| !speech_only(m)).cloned().collect(),
+        ),
+        CloudKind::Xai => (
+            models.iter().filter(|m| xai_speech(m)).cloned().collect(),
+            models.iter().filter(|m| !xai_speech(m)).cloned().collect(),
         ),
         CloudKind::Claude => (Vec::new(), models.to_vec()),
         CloudKind::OpenAiCompat => (models.to_vec(), models.to_vec()),
@@ -270,6 +279,7 @@ pub fn kind_label(kind: CloudKind) -> &'static str {
         CloudKind::Gemini => "Google Gemini",
         CloudKind::OpenAi => "OpenAI",
         CloudKind::Claude => "Anthropic Claude",
+        CloudKind::Xai => "xAI Grok",
         CloudKind::OpenAiCompat => "自訂相容端點",
     }
 }
@@ -279,6 +289,7 @@ fn kind_toml(kind: CloudKind) -> &'static str {
         CloudKind::OpenAi => "open_ai",
         CloudKind::Gemini => "gemini",
         CloudKind::Claude => "claude",
+        CloudKind::Xai => "xai",
         CloudKind::OpenAiCompat => "open_ai_compat",
     }
 }
@@ -288,6 +299,7 @@ fn id_base(kind: CloudKind) -> &'static str {
         CloudKind::OpenAi => "openai",
         CloudKind::Gemini => "gemini",
         CloudKind::Claude => "claude",
+        CloudKind::Xai => "xai",
         CloudKind::OpenAiCompat => "custom",
     }
 }
@@ -297,6 +309,7 @@ pub fn key_page(kind: CloudKind) -> Option<&'static str> {
         CloudKind::Gemini => Some(KEY_PAGE_GEMINI),
         CloudKind::OpenAi => Some(KEY_PAGE_OPENAI),
         CloudKind::Claude => Some(KEY_PAGE_CLAUDE),
+        CloudKind::Xai => Some(KEY_PAGE_XAI),
         CloudKind::OpenAiCompat => None,
     }
 }
@@ -305,6 +318,7 @@ pub fn kinds(timeouts: &TimeoutConfig) -> Vec<KindInfo> {
     [
         CloudKind::Gemini,
         CloudKind::OpenAi,
+        CloudKind::Xai,
         CloudKind::Claude,
         CloudKind::OpenAiCompat,
     ]
@@ -317,6 +331,7 @@ pub fn kinds(timeouts: &TimeoutConfig) -> Vec<KindInfo> {
             capabilities: match kind {
                 CloudKind::Claude => "只能潤飾與中翻英（不提供語音辨識）",
                 CloudKind::OpenAiCompat => "依端點而定：語音辨識、潤飾、中翻英",
+                CloudKind::Xai => "語音辨識、潤飾、中翻英（結果打字進游標）",
                 _ => "語音辨識、潤飾、中翻英",
             },
             supports_asr: kind.supports_asr(),
@@ -602,7 +617,10 @@ fn openai_llm(
     http: &CloudHttp,
     timeout: Duration,
 ) -> Option<OpenAiCompatLlm> {
-    if !matches!(svc.kind, CloudKind::OpenAi | CloudKind::OpenAiCompat) {
+    if !matches!(
+        svc.kind,
+        CloudKind::OpenAi | CloudKind::OpenAiCompat | CloudKind::Xai
+    ) {
         return None;
     }
     let model = svc

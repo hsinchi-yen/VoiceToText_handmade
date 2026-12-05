@@ -21,6 +21,7 @@ pub use crate::asr::http::{cloud_http_client, CloudHttp};
 use crate::asr::http::{join_url, CallSite};
 use crate::asr::openai::OpenAiAsr;
 use crate::asr::wav::probe_clip;
+use crate::asr::xai::XaiAsr;
 use crate::asr::{AsrContext, AsrProvider};
 use crate::config::{CloudKind, CloudService, RouteConfig, TimeoutConfig, LOCAL};
 use crate::error::{ProviderErrorKind, Stage, V2cError};
@@ -181,6 +182,7 @@ pub fn default_base_url(kind: CloudKind) -> Option<&'static str> {
         CloudKind::Gemini => Some("https://generativelanguage.googleapis.com/v1beta"),
         CloudKind::Claude => Some("https://api.anthropic.com/v1"),
         CloudKind::OpenAiCompat => None,
+        CloudKind::Xai => Some("https://api.x.ai/v1"),
     }
 }
 
@@ -216,6 +218,12 @@ pub fn suggested_models(kind: CloudKind) -> SuggestedModels {
         CloudKind::OpenAiCompat => SuggestedModels {
             asr: None,
             llm: None,
+        },
+        // STT is a dedicated `/v1/stt` model; chat uses grok-4.3 with reasoning off (see
+        // `openai_compat::thinking_off_for`) so short polish stays under the cloud LLM budget.
+        CloudKind::Xai => SuggestedModels {
+            asr: Some("grok-voice-transcribe-2.0"),
+            llm: Some("grok-4.3"),
         },
     }
 }
@@ -304,6 +312,16 @@ pub(crate) fn build_asr(
             )
             .with_name(&service.id),
         ),
+        CloudKind::Xai => Box::new(
+            XaiAsr::new(
+                http,
+                base,
+                key.unwrap_or_else(|| ApiKey::new("")),
+                model,
+                timeout,
+            )
+            .with_name(&service.id),
+        ),
         CloudKind::Claude => return Ok(None),
     };
     Ok(Some(p))
@@ -335,7 +353,7 @@ pub(crate) fn build_native_llm(
                 .with_name(&service.id)
                 .with_stage(stage),
         ),
-        CloudKind::OpenAi | CloudKind::OpenAiCompat => return Ok(None),
+        CloudKind::OpenAi | CloudKind::OpenAiCompat | CloudKind::Xai => return Ok(None),
     };
     Ok(Some(p))
 }
@@ -365,7 +383,7 @@ pub fn build_cloud_llm(
 ) -> Result<Option<Box<dyn LlmProvider>>> {
     let key = key_for(service, secrets)?;
     match service.kind {
-        CloudKind::OpenAi | CloudKind::OpenAiCompat => {
+        CloudKind::OpenAi | CloudKind::OpenAiCompat | CloudKind::Xai => {
             let base = effective_base_url(service)?;
             let Some(model) = model_for(&service.llm_model, suggested_models(service.kind).llm)
             else {
@@ -614,13 +632,15 @@ async fn list_models(
             .get(url)
             .query(&[("limit", "1000")])
             .header("anthropic-version", ANTHROPIC_VERSION),
-        CloudKind::OpenAi | CloudKind::OpenAiCompat => http.client().get(url),
+        CloudKind::OpenAi | CloudKind::OpenAiCompat | CloudKind::Xai => http.client().get(url),
     };
     if let Some(k) = key {
         req = match kind {
             CloudKind::Gemini => req.header("x-goog-api-key", k.expose()),
             CloudKind::Claude => req.header("x-api-key", k.expose()),
-            CloudKind::OpenAi | CloudKind::OpenAiCompat => req.bearer_auth(k.expose()),
+            CloudKind::OpenAi | CloudKind::OpenAiCompat | CloudKind::Xai => {
+                req.bearer_auth(k.expose())
+            }
         };
     }
     let v = call.send_json(req).await?;
@@ -659,6 +679,9 @@ const OPENAI_NOT_FOR_V2C: &[&str] = &[
     "davinci",
 ];
 
+/// xAI lists chat, vision, video, and voice-transcribe models together.
+const XAI_NOT_FOR_V2C: &[&str] = &["tts", "image", "video", "imagine"];
+
 fn usable(id: &str, not_for_v2c: &[&str]) -> bool {
     let id = id.to_ascii_lowercase();
     !not_for_v2c.iter().any(|p| id.contains(p))
@@ -686,6 +709,14 @@ fn parse_models(kind: CloudKind, v: &Value) -> Option<Vec<String>> {
             .iter()
             .filter_map(|m| m.get("id").and_then(Value::as_str))
             .filter(|id| usable(id, OPENAI_NOT_FOR_V2C))
+            .map(str::to_owned)
+            .collect(),
+        CloudKind::Xai => v
+            .get("data")?
+            .as_array()?
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .filter(|id| usable(id, XAI_NOT_FOR_V2C))
             .map(str::to_owned)
             .collect(),
         _ => v
@@ -819,6 +850,10 @@ mod tests {
         let g = suggested_models(CloudKind::Gemini);
         assert_eq!(g.asr, Some("gemini-3.5-flash-lite"));
         assert_eq!(g.llm, Some("gemini-3.5-flash-lite"));
+        let x = suggested_models(CloudKind::Xai);
+        assert_eq!(x.asr, Some("grok-voice-transcribe-2.0"));
+        assert_eq!(x.llm, Some("grok-4.3"));
+        assert_eq!(default_base_url(CloudKind::Xai), Some("https://api.x.ai/v1"));
         let o = suggested_models(CloudKind::OpenAi);
         assert!(o.asr.is_some() && o.llm.is_some() && o.asr != o.llm);
     }

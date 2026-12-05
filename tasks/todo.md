@@ -315,5 +315,12 @@
   - [x] 2026-11-24 裝好 Node.js 26.13.1 LTS 與 LLVM 23.1.6 後重跑（`44c8e8a`）：`cargo test --workspace` 712 項通過、0 失敗、5 項忽略（比 Linux 的 874 項少，是 Linux 專屬 cfg 的測試）；`cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --check` 乾淨；`npm run check` 206 個檔案 0／0，`npm test` 59 項通過，`npm run build` 成功
   - [x] CPU 版安裝檔（這台沒有 NVIDIA 顯示卡，只有 SenseVoice）：`tools/build-installer.ps1 -CpuOnly -Jobs 2` → `releases/v2c_0.3.0_x64-setup.exe` 12.1 MiB，SHA-256 `bfd7c4f6274b085d38ca1f30d8700b0147c1f0525c845c680f401ef58f08162a`（已寫進 `releases/SHA256SUMS.txt`）；Defender 掃描安裝檔與 `v2c.exe` 都沒有威脅。GPU 版要在有顯示卡的電腦重建
   - [x] 第 5 節實機確認（CPU 版安裝檔）：套用 TN 預設組態 `key_missing=0`，三個服務在 `config.toml` 都是 `"auto"`；六個服務測試連線全部 ok（tn-qwen 108 ms、tn-tea-asr 431 ms、tn-breeze-asr 5576 ms）。說話輸入 `mode=Dictate` `llm_ms` 373、放開到出字 967 ms；翻譯 `mode=TranslateZhToEn` `llm_ms` 209、804 ms。日誌 0 次 `PolishFellBack`、0 個 WARN／ERROR、沒有中文字（辨識文字）也沒有金鑰；`config.toml` 沒有金鑰欄位
-- [ ] 🧑 Android：重建 APK（這台 Linux 的 SDK 已移除），新預設組態才會進到手機；舊 APK 用舊名稱照常可用
+- [x] 2026-11-25 有顯示卡的 Windows 電腦（RTX 2060、CUDA 13.5）拉 main：本機多 24 個 commit、遠端多 4 個，合併成 `8b67f7e`。衝突三個檔案：`llm/openai_compat.rs` 兩邊都保留（依網址關閉思考＋400 重送、`auto` 偵測＋404 重查，合成 `send_chat`，公開介面沒變），`tasks/todo.md` 與 `tasks/human-checklist.md` 兩邊都保留
+  - [x] 合併後驗證：`cargo test --workspace` 735 項通過、0 失敗、5 項忽略；`cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --check` 乾淨；`npm run check` 206 個檔案 0／0，`npm test` 59 項通過，`npm run build` 成功
+  - [x] GPU（CUDA）版安裝檔：`tools/build-windows.ps1 -Yes` → `releases/v2c_0.3.0_x64-setup.exe` 458.3 MiB，SHA-256 `c2bf047589e58ac1851d470e2c8402260ca5f4ec075bea34234c33aa14779da4`（取代 `SHA256SUMS.txt` 裡 CPU 版那一行）；Defender 掃描安裝檔與 `v2c.exe` 都沒有威脅
+  - [x] Android 正式簽章 APK：`tools/build-android.ps1` → `releases/v2c_0.3.0_android.apk` 55.4 MiB，SHA-256 `7437161614db7ceec81296f4d14d4bee7290b778a8d920c413994c361fa4bf48`；16 KB 對齊通過、APK Signature Scheme v2 驗證通過
+  - [x] 獨立審查 `openai_compat.rs` 的合併解法（只給 diff，唯讀）：APPROVE，兩邊行為都保留、測試沒有被刪或弱化、公開介面沒有因合併而變
+  - [ ] 審查建議（不擋合併）：補一個同時觸發「400 去掉思考欄位重送」與「`auto` 404 重新偵測」的測試；`TemplateKwargs` 註解的「see `complete`」改成 `send_chat`
+  - [ ] 🧑 GPU 版安裝檔實機確認（`windows_handover.md` 第 5 節；CPU 版已在另一台驗過）
+- [ ] 🧑 Android：把重建的 APK 裝到手機，用 TN／RD 服務各說一句（見 human-checklist）
 - [ ] Linux：需要時重建 .deb／AppImage（這次只合併程式，沒有重新打包）

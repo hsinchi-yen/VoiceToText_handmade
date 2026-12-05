@@ -216,6 +216,7 @@ class UniffiV2cFfi : V2cFfi {
             FCloudProvider.GEMINI -> CloudProvider.GEMINI
             FCloudProvider.OPENAI -> CloudProvider.OPENAI
             FCloudProvider.CLAUDE -> CloudProvider.CLAUDE
+            FCloudProvider.XAI -> CloudProvider.XAI
             FCloudProvider.CUSTOM -> CloudProvider.CUSTOM
         },
         model = model,
@@ -235,6 +236,7 @@ class UniffiV2cFfi : V2cFfi {
         CloudProvider.GEMINI -> FCloudProvider.GEMINI
         CloudProvider.OPENAI -> FCloudProvider.OPENAI
         CloudProvider.CLAUDE -> FCloudProvider.CLAUDE
+        CloudProvider.XAI -> FCloudProvider.XAI
         CloudProvider.CUSTOM -> FCloudProvider.CUSTOM
     }
 

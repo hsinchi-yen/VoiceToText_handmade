@@ -9,7 +9,7 @@ v2c 預設**全部使用地端模型**：語音辨識用你電腦上的 Breeze-A
 | 你的情況 | 做法 |
 |----------|------|
 | 公司區網（TN／RD）有現成的語音辨識與文字模型伺服器 | **最快**：「首頁 → 套用預設組態」，見下一節 |
-| 要用自己的伺服器，或 Gemini、OpenAI、Claude | 「服務 → 新增服務」精靈，見〈新增服務精靈的 7 個步驟〉 |
+| 要用自己的伺服器，或 Gemini、OpenAI、xAI Grok、Claude | 「服務 → 新增服務」精靈，見〈新增服務精靈的 7 個步驟〉 |
 
 > **費用與隱私**
 > 雲端服務會依用量向你收費，錄音或文字會上傳到該服務。
@@ -60,10 +60,11 @@ v2c 預設**全部使用地端模型**：語音辨識用你電腦上的 Breeze-A
 |------|:--:|:--:|:--:|:--:|
 | Google Gemini | ✓ | ✓ | ✓ | 需要 |
 | OpenAI | ✓ | ✓ | ✓ | 需要 |
+| xAI Grok | ✓ | ✓ | ✓ | 需要 |
 | Anthropic Claude | — | ✓ | ✓ | 需要 |
 | 自訂相容端點（OpenAI 相容，例如別台電腦的 LM Studio、自架服務） | 依端點 | ✓ | ✓ | 選填 |
 
-Claude 不接受錄音，**只能潤飾與中翻英**。
+Claude 不接受錄音，**只能潤飾與中翻英**。xAI Grok 的語音辨識走官方 `/v1/stt`（不是 OpenAI 的 `/audio/transcriptions`）；潤飾與中翻英走 chat。**結果仍會打字進游標**（本版不播放語音／不做 TTS）。
 
 ## 新增服務精靈的 7 個步驟
 
@@ -73,7 +74,7 @@ Claude 不接受錄音，**只能潤飾與中翻英**。
 
 ### 1. 選擇服務
 
-點選 Gemini、OpenAI、Claude 或「自訂相容端點」。每個選項下方會寫出它能做的用途。
+點選 Gemini、OpenAI、xAI Grok、Claude 或「自訂相容端點」。每個選項下方會寫出它能做的用途。選 Grok 時會預先勾選辨識、潤飾、中翻英三個用途（下一步仍可改）。
 
 ### 2. 取得金鑰
 
@@ -201,6 +202,14 @@ v2c 對這個網址會自動改送 Gemini 認得的參數（不送區網 Qwen �
 1. 開啟 <https://platform.openai.com/api-keys> 並登入。OpenAI API 和 ChatGPT 訂閱是**分開計費**的。
 2. 先到 Billing（<https://platform.openai.com/account/billing/overview>）儲值，否則金鑰呼叫會失敗（顯示「額度不足或請求太頻繁」）。
 3. 按「Create new secret key」，複製金鑰（以 `sk-` 開頭，**只會顯示一次**）。
+
+### xAI Grok
+
+1. 開啟 <https://console.x.ai/team/default/api-keys> 並登入。
+2. 建立 API 金鑰並複製（**只會顯示一次**）。
+3. 在精靈選「xAI Grok」：語音辨識建議 `grok-voice-transcribe-2.0`，潤飾／中翻英建議 `grok-4.3`。結果會打字進游標；本版不做 TTS 播放。
+
+不要用「自訂相容端點」指到 `https://api.x.ai/v1` 做語音辨識（沒有 OpenAI 的 `/audio/transcriptions`）；請用內建的「xAI Grok」。
 
 ### Anthropic Claude
 

@@ -231,6 +231,7 @@ fn kind_label(kind: CloudKind) -> &'static str {
         CloudKind::OpenAi => "open_ai",
         CloudKind::Gemini => "gemini",
         CloudKind::Claude => "claude",
+        CloudKind::Xai => "xai",
         CloudKind::OpenAiCompat => "open_ai_compat",
     }
 }

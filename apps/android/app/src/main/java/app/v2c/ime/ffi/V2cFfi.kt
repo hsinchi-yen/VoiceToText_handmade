@@ -39,7 +39,7 @@ data class AsrPlan(
 )
 
 /** Cloud provider (mirror of `CloudProvider`). */
-enum class CloudProvider { GEMINI, OPENAI, CLAUDE, CUSTOM }
+enum class CloudProvider { GEMINI, OPENAI, CLAUDE, XAI, CUSTOM }
 
 /** What a cloud service may be used for (mirror of `CloudUse`). */
 enum class CloudUse { ASR, TRANSLATE, POLISH }

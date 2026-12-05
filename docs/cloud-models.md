@@ -1,22 +1,43 @@
 # 商用雲端模型：推薦選擇與設定
 
-v2c 預設全部在本機執行；雲端是選用的。這份文件說明 Google Gemini、OpenAI、Anthropic Claude 各推薦哪個模型、怎麼設定。取得金鑰與精靈的每一步，見 [cloud-setup.md](cloud-setup.md)。
+v2c 預設全部在本機執行；雲端是選用的。這份文件說明 Google Gemini、OpenAI、xAI Grok、Anthropic Claude 各推薦哪個模型、怎麼設定。取得金鑰與精靈的每一步，見 [cloud-setup.md](cloud-setup.md)。
 
-> 模型名稱與價格以 **2026 年 11 月**為準。雲端服務常推出新模型、淘汰舊模型；精靈的「選擇模型」步驟若有下拉清單，以清單上實際存在的名稱為準。
+> 模型名稱與價格以 **2026 年 12 月**為準。雲端服務常推出新模型、淘汰舊模型；精靈的「選擇模型」步驟若有下拉清單，以清單上實際存在的名稱為準。
 
 ## 1. 先決定要交給雲端的用途
 
 | 用途 | 本機（預設） | 交給雲端的好處 | 能用的雲端服務 |
 |------|--------------|----------------|----------------|
-| 語音辨識 | Breeze-ASR-25（GPU）／SenseVoice（CPU） | 電腦沒有 NVIDIA 顯示卡時更準 | Gemini、OpenAI（Claude **不能**辨識語音） |
-| 潤飾 | LM Studio，沒開時只做規則式整理 | 不用開 LM Studio、品質穩定 | Gemini、OpenAI、Claude |
-| 中翻英 | LM Studio | 翻譯品質明顯較好 | Gemini、OpenAI、Claude |
+| 語音辨識 | Breeze-ASR-25（GPU）／SenseVoice（CPU） | 電腦沒有 NVIDIA 顯示卡時更準 | Gemini、OpenAI、xAI Grok（Claude **不能**辨識語音） |
+| 潤飾 | LM Studio，沒開時只做規則式整理 | 不用開 LM Studio、品質穩定 | Gemini、OpenAI、xAI Grok、Claude |
+| 中翻英 | LM Studio | 翻譯品質明顯較好 | Gemini、OpenAI、xAI Grok、Claude |
+
+本版**不做**文字轉語音（TTS）播放；即使接了 Grok，結果仍是打字進游標。
 
 建議：**辨識維持本機**（Breeze 在 RTX 2060 實測約 0.6 秒、字錯率 2.9%，而且聲音不離開電腦），**只把潤飾與中翻英交給雲端**。v2c 的「指定用途」可以每一項分開指定不同的服務。
 
 ## 2. 推薦模型
 
 速度目標：放開按鍵到出字，雲端 ≤ 3 秒（含網路）。潤飾與翻譯的句子很短，選**快的小模型**就夠了；大模型的品質提升有限，卻常常超過時間上限。
+
+### xAI Grok（語音辨識、潤飾、中翻英）
+
+| 用途 | 精靈預設模型 | 說明 |
+|------|--------------|------|
+| 語音辨識 | `grok-voice-transcribe-2.0` | 官方 `POST /v1/stt`；**不要**用 `open_ai_compat` 指到 `api.x.ai` 做辨識（沒有 `/audio/transcriptions`） |
+| 潤飾、中翻英 | `grok-4.3` | 短句；v2c 會送 `reasoning_effort: "none"`。旗艦型號若拒絕 `none` 會再試 `low` |
+
+設定檔範例：
+
+```toml
+[[cloud]]
+id = "xai"
+kind = "xai"
+asr_model = "grok-voice-transcribe-2.0"
+llm_model = "grok-4.3"
+```
+
+金鑰存在系統金鑰庫，不要寫進 toml。
 
 ### Anthropic Claude（只能潤飾、中翻英）
 
@@ -98,7 +119,7 @@ asr_cloud_ms = 5000
 llm_cloud_ms = 5000
 ```
 
-`kind` 的值：`open_ai`、`gemini`、`claude`、`open_ai_compat`（自訂相容端點）。不填 `asr_model`／`llm_model` 時使用第 2 節的精靈預設模型。
+`kind` 的值：`open_ai`、`gemini`、`claude`、`xai`、`open_ai_compat`（自訂相容端點）。不填 `asr_model`／`llm_model` 時使用第 2 節的精靈預設模型。
 
 ## 5. 費用估算
 

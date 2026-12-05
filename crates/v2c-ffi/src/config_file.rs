@@ -117,6 +117,7 @@ fn phone_id(kind: CloudKind) -> &'static str {
         CloudKind::Gemini => "cloud-gemini",
         CloudKind::OpenAi => "cloud-openai",
         CloudKind::Claude => "cloud-claude",
+        CloudKind::Xai => "cloud-xai",
         CloudKind::OpenAiCompat => "cloud-custom",
     }
 }
@@ -126,6 +127,7 @@ fn provider_of(kind: CloudKind) -> CloudProvider {
         CloudKind::Gemini => CloudProvider::Gemini,
         CloudKind::OpenAi => CloudProvider::Openai,
         CloudKind::Claude => CloudProvider::Claude,
+        CloudKind::Xai => CloudProvider::Xai,
         CloudKind::OpenAiCompat => CloudProvider::Custom,
     }
 }
@@ -135,6 +137,7 @@ fn kind_of(p: CloudProvider) -> CloudKind {
         CloudProvider::Gemini => CloudKind::Gemini,
         CloudProvider::Openai => CloudKind::OpenAi,
         CloudProvider::Claude => CloudKind::Claude,
+        CloudProvider::Xai => CloudKind::Xai,
         CloudProvider::Custom => CloudKind::OpenAiCompat,
     }
 }

@@ -94,10 +94,10 @@
             <span class="id">{s.label}{s.name ? `（代號 ${s.id}）` : ""}</span>
           </div>
           <div class="chips">
-            {#if s.asr_model}<span class="chip">語音辨識</span>{/if}
-            {#if s.llm_model}<span class="chip">文字</span>{/if}
-            {#each used as u (u)}<span class="chip on">用於{u}</span>{/each}
-            {#if used.length === 0}<span class="chip off">未使用（維持地端）</span>{/if}
+            {#if s.asr_model}<span class="chip">可辨識</span>{/if}
+            {#if s.llm_model}<span class="chip">可潤飾／翻譯</span>{/if}
+            {#each used as u (u)}<span class="chip on">{u}</span>{/each}
+            {#if used.length === 0}<span class="chip off">未指定用途</span>{/if}
           </div>
           <dl>
             {#if s.kind === "open_ai_compat" || s.base_url}

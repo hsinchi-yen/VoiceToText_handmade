@@ -290,7 +290,13 @@ private fun ProviderEditor(
     ) {
         // Step: how to get a key.
         Text(
-            stringResource(if (kind == CloudKind.CUSTOM) R.string.cloud_get_key_custom else R.string.cloud_get_key_help),
+            stringResource(
+                when (kind) {
+                    CloudKind.CUSTOM -> R.string.cloud_get_key_custom
+                    CloudKind.XAI -> R.string.cloud_get_key_xai
+                    else -> R.string.cloud_get_key_help
+                },
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

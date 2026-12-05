@@ -116,6 +116,8 @@ pub enum CloudProvider {
     Gemini,
     Openai,
     Claude,
+    /// xAI Grok (STT via `/v1/stt`, text via chat completions).
+    Xai,
     /// Any OpenAI-compatible endpoint; needs `base_url`.
     Custom,
 }
@@ -126,6 +128,7 @@ impl CloudProvider {
             CloudProvider::Gemini => CloudKind::Gemini,
             CloudProvider::Openai => CloudKind::OpenAi,
             CloudProvider::Claude => CloudKind::Claude,
+            CloudProvider::Xai => CloudKind::Xai,
             CloudProvider::Custom => CloudKind::OpenAiCompat,
         }
     }
@@ -193,6 +196,10 @@ pub(crate) fn models_by_purpose(kind: CloudKind, models: &[String]) -> (Vec<Stri
         let m = lower(m);
         m.contains("transcribe") || m.contains("whisper")
     };
+    let xai_speech = |m: &String| {
+        let m = lower(m);
+        m.contains("transcribe") || m.contains("voice")
+    };
     let (asr, text): (Vec<String>, Vec<String>) = match kind {
         CloudKind::Gemini => (
             models
@@ -205,6 +212,10 @@ pub(crate) fn models_by_purpose(kind: CloudKind, models: &[String]) -> (Vec<Stri
         CloudKind::OpenAi => (
             models.iter().filter(|m| speech_only(m)).cloned().collect(),
             models.iter().filter(|m| !speech_only(m)).cloned().collect(),
+        ),
+        CloudKind::Xai => (
+            models.iter().filter(|m| xai_speech(m)).cloned().collect(),
+            models.iter().filter(|m| !xai_speech(m)).cloned().collect(),
         ),
         CloudKind::Claude => (Vec::new(), models.to_vec()),
         CloudKind::OpenAiCompat => (models.to_vec(), models.to_vec()),
@@ -1080,6 +1091,7 @@ mod cloud_tests {
             CloudProvider::Gemini,
             CloudProvider::Openai,
             CloudProvider::Claude,
+            CloudProvider::Xai,
             CloudProvider::Custom,
         ] {
             for bad in [

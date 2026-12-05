@@ -24,10 +24,13 @@ class CloudSetupLogicTest {
         assertEquals("gemini-3.5-flash-lite", CloudKind.GEMINI.suggestedModel)
         assertEquals("gpt-transcribe", CloudKind.OPENAI.suggestedAsrModel)
         assertEquals("gpt-6-luna", CloudKind.OPENAI.suggestedModel)
+        assertEquals("grok-voice-transcribe-2.0", CloudKind.XAI.suggestedAsrModel)
+        assertEquals("grok-4.3", CloudKind.XAI.suggestedModel)
         assertEquals("claude-haiku-5-5", CloudKind.CLAUDE.suggestedModel)
         assertEquals("", CloudKind.CLAUDE.suggestedAsrModel)
         assertEquals("https://aistudio.google.com/apikey", CloudKind.GEMINI.keyPageUrl)
         assertEquals("https://platform.openai.com/api-keys", CloudKind.OPENAI.keyPageUrl)
+        assertEquals("https://console.x.ai/team/default/api-keys", CloudKind.XAI.keyPageUrl)
         assertEquals("https://platform.claude.com/settings/keys", CloudKind.CLAUDE.keyPageUrl)
         assertTrue(CloudKind.entries.mapNotNull { it.keyPageUrl }.all { it.startsWith("https://") })
     }

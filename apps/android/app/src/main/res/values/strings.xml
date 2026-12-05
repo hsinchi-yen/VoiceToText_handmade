@@ -105,6 +105,7 @@
     <string name="cloud_use_polish">潤飾</string>
     <string name="cloud_use_asr_only_note">Claude 不收音訊，不能用於語音辨識（可用於潤飾、中翻英）。</string>
     <string name="cloud_get_key_help">在官方頁面建立金鑰後複製，回到這裡貼上。</string>
+    <string name="cloud_get_key_xai">在 xAI Console 建立金鑰。語音辨識用 grok-voice-transcribe-2.0，潤飾／翻譯用 grok-4.3；結果會插入文字，本版不播放語音。</string>
     <string name="cloud_get_key_custom">填入端點網址（需要 https://，本機測試可用 http://localhost），伺服器若需要金鑰再貼上。</string>
     <string name="cloud_open_key_page">開啟官方金鑰頁</string>
     <string name="cloud_key_label">API 金鑰</string>

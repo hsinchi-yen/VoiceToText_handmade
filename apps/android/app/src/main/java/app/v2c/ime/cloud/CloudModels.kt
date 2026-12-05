@@ -31,6 +31,11 @@ enum class CloudKind(
         keyPageUrl = "https://platform.openai.com/api-keys",
         suggestedModel = "gpt-6-luna", suggestedAsrModel = "gpt-transcribe",
     ),
+    XAI(
+        CloudProvider.XAI, "cloud-xai", "xAI Grok", keyRequired = true, supportsAsr = true,
+        keyPageUrl = "https://console.x.ai/team/default/api-keys",
+        suggestedModel = "grok-4.3", suggestedAsrModel = "grok-voice-transcribe-2.0",
+    ),
     CLAUDE(
         CloudProvider.CLAUDE, "cloud-claude", "Claude", keyRequired = true, supportsAsr = false,
         keyPageUrl = "https://platform.claude.com/settings/keys",

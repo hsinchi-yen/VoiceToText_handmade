@@ -349,6 +349,8 @@ pub enum CloudKind {
     Claude,
     /// Any OpenAI-compatible endpoint (self-hosted service, LM Studio on another PC).
     OpenAiCompat,
+    /// xAI Grok: speech via `/v1/stt`, text via OpenAI-compatible chat completions.
+    Xai,
 }
 
 impl CloudKind {
@@ -539,6 +541,7 @@ kind = \"gemini\"
     fn claude_has_no_asr() {
         assert!(!CloudKind::Claude.supports_asr());
         assert!(CloudKind::Gemini.supports_asr());
+        assert!(CloudKind::Xai.supports_asr());
     }
 
     #[test]

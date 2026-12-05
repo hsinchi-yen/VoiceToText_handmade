@@ -1,11 +1,12 @@
 //! Speech recognition interface. Implementations: local (in `v2c-asr-local`),
-//! OpenAI, Gemini, and OpenAI-compatible endpoints (T1.7).
+//! OpenAI, Gemini, xAI, and OpenAI-compatible endpoints (T1.7).
 
 pub mod compat;
 pub mod gemini;
 pub(crate) mod http;
 pub mod openai;
 pub mod wav;
+pub mod xai;
 
 use async_trait::async_trait;
 
